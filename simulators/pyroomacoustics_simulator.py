@@ -9,49 +9,34 @@ class PyRoomAcousticsSimulator(AcousticSimulator):
         super().__init__(room_config, mic_array)
         self._last_room = None
 
-    def _create_room(self, fs: int, max_order: int, scattering: float = 0.1):
-        """Создаёт комнату с оптимальными параметрами"""
+    def _create_room(self, fs: int, max_order: int):
+        """Создаёт комнату с параметрами, адаптированными под размер"""
         x, y, z = self.room_config.dimensions
         absorption = self.room_config.absorption
 
-        # Материал с поглощением и рассеянием
-        material = pra.Material(
-            energy_absorption=absorption,
-            scattering=scattering
-        )
+        # Материал только с поглощением (без scattering для скорости)
+        material = pra.Material(energy_absorption=absorption)
 
-        # Создаём комнату с ISM + ray tracing
+        # Создаём комнату с ISM (без ray_tracing для скорости)
         room = pra.ShoeBox(
             [x, y, z],
             fs=fs,
             materials=material,
             max_order=max_order,
-            ray_tracing=True,
-            air_absorption=True,
+            ray_tracing=False,  # Отключаем для скорости
+            air_absorption=False,  # Отключаем для скорости
         )
-
-        # Настраиваем ray tracing (без max_order - он уже в конструкторе)
-        try:
-            room.set_ray_tracing(
-                n_rays=10000,
-                energy_thres=1e-07,
-                time_thres=2.0,
-            )
-        except Exception as e:
-            print(f"   ⚠️ Ray tracing недоступен: {e}")
-            room.ray_tracing = False
 
         return room
 
     def simulate(self, trajectory: SourceTrajectory, max_order: int = 15, **kwargs) -> List[np.ndarray]:
         fs = trajectory.sample_rate
-        scattering = kwargs.get('scattering', 0.1)
 
         # Создаём комнату ОДИН раз
-        room = self._create_room(fs, max_order, scattering)
+        room = self._create_room(fs, max_order)
         self._last_room = room
 
-        # Добавляем микрофоны (pyroomacoustics ожидает форму (3, N))
+        # Добавляем микрофоны
         mic_positions = self.mic_array.positions.T
         mic_array_pra = pra.MicrophoneArray(mic_positions, fs)
         room.add_microphone_array(mic_array_pra)
@@ -60,7 +45,7 @@ class PyRoomAcousticsSimulator(AcousticSimulator):
         for source_pos in trajectory.positions:
             room.add_source(source_pos.tolist())
 
-        # Считаем RIR для всех источников сразу (один вызов)
+        # Считаем RIR для всех источников сразу
         room.compute_rir()
 
         # Извлекаем RIR для каждого источника
@@ -93,4 +78,4 @@ class PyRoomAcousticsSimulator(AcousticSimulator):
             return 0.0
 
     def get_name(self) -> str:
-        return "pyroomacoustics (ISM + ray tracing)"
+        return "pyroomacoustics (ISM)"
