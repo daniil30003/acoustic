@@ -1,0 +1,7 @@
+PySide6>=6.5,<7
+numpy>=1.21
+pyqtgraph>=0.13
+
+# Если на Astra Python старее 3.9 и PySide6 не ставится:
+#   pip install PySide2 numpy pyqtgraph
+# acustic/qt.py умеет работать с обоими бэкендами.

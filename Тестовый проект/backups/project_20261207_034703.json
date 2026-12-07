@@ -1,0 +1,255 @@
+{
+  "name": "Тестовый проект",
+  "version": 2,
+  "created": "2026-12-07T03:33:17",
+  "modified": "2026-12-07T03:40:23",
+  "classes": [
+    {
+      "id": "weapon",
+      "name": "Оружие",
+      "parent": "",
+      "aliases": ""
+    },
+    {
+      "id": "music",
+      "name": "Музыкальные инструменты",
+      "parent": "",
+      "aliases": ""
+    },
+    {
+      "id": "voice",
+      "name": "Голоса",
+      "parent": "",
+      "aliases": ""
+    },
+    {
+      "id": "2",
+      "name": "Музыкальные инструменты",
+      "parent": "",
+      "aliases": ""
+    }
+  ],
+  "representatives": [
+    {
+      "id": "ak102",
+      "name": "АК-102",
+      "class_id": "weapon",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "ak105",
+      "name": "АК-105",
+      "class_id": "weapon",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "violin",
+      "name": "Скрипка",
+      "class_id": "music",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "guitar",
+      "name": "Гитара",
+      "class_id": "music",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "voice_m",
+      "name": "Мужской голос",
+      "class_id": "voice",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "voice_f",
+      "name": "Женский голос",
+      "class_id": "voice",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    }
+  ],
+  "recordings": [
+    {
+      "id": "allo",
+      "file": "assets/allo.wav",
+      "duration_s": 8.032653,
+      "sample_rate": 44100,
+      "license": "",
+      "note": "allo.wav"
+    }
+  ],
+  "markings": [
+    {
+      "id": "mk_73bdc3dc",
+      "recording_id": "allo",
+      "representative_id": "voice_f",
+      "onset": 0.22,
+      "offset": 0.62,
+      "confidence": 0.75,
+      "source": "auto",
+      "note": "auto"
+    },
+    {
+      "id": "mk_5bb89b3b",
+      "recording_id": "allo",
+      "representative_id": "voice_f",
+      "onset": 1.2,
+      "offset": 1.58,
+      "confidence": 0.75,
+      "source": "auto",
+      "note": "auto"
+    },
+    {
+      "id": "mk_dd009108",
+      "recording_id": "allo",
+      "representative_id": "voice_f",
+      "onset": 2.04,
+      "offset": 2.32,
+      "confidence": 0.75,
+      "source": "auto",
+      "note": "auto"
+    },
+    {
+      "id": "mk_559d93c7",
+      "recording_id": "allo",
+      "representative_id": "voice_f",
+      "onset": 2.96,
+      "offset": 3.28,
+      "confidence": 0.75,
+      "source": "auto",
+      "note": "auto"
+    },
+    {
+      "id": "mk_94a4c330",
+      "recording_id": "allo",
+      "representative_id": "voice_f",
+      "onset": 3.96,
+      "offset": 4.3,
+      "confidence": 0.75,
+      "source": "auto",
+      "note": "auto"
+    },
+    {
+      "id": "mk_cb736809",
+      "recording_id": "allo",
+      "representative_id": "guitar",
+      "onset": 4.15,
+      "offset": 4.65,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": ""
+    }
+  ],
+  "room": {
+    "x_min": 4.0,
+    "x_max": 12.0,
+    "y_min": 3.0,
+    "y_max": 10.0,
+    "z_min": 2.6,
+    "z_max": 5.0,
+    "t60_min": 0.3,
+    "t60_max": 0.9,
+    "motions": [
+      "static",
+      "linear",
+      "walk"
+    ],
+    "bins": 2,
+    "replicates": 3,
+    "mic_radius": 0.05
+  },
+  "scenarios": [
+    {
+      "id": "s_weapon",
+      "classes": [
+        "weapon"
+      ],
+      "mass": 1.0
+    },
+    {
+      "id": "s_music",
+      "classes": [
+        "music"
+      ],
+      "mass": 1.0
+    },
+    {
+      "id": "s_voice",
+      "classes": [
+        "voice"
+      ],
+      "mass": 1.0
+    },
+    {
+      "id": "s_weapon_music",
+      "classes": [
+        "weapon",
+        "music"
+      ],
+      "mass": 2.0
+    },
+    {
+      "id": "s_weapon_voice",
+      "classes": [
+        "weapon",
+        "voice"
+      ],
+      "mass": 2.0
+    },
+    {
+      "id": "s_music_voice",
+      "classes": [
+        "music",
+        "voice"
+      ],
+      "mass": 2.0
+    }
+  ],
+  "sampling": {
+    "budget": 240,
+    "seed": 20260601,
+    "scene_duration": 6.0,
+    "max_polyphony": 2,
+    "overlap": 0.45,
+    "azimuth_sectors": 8,
+    "distance_min": 1.2,
+    "distance_max": 5.5,
+    "elevation_min": -25.0,
+    "elevation_max": 45.0,
+    "snr_min": 6.0,
+    "snr_max": 26.0,
+    "split_train": 0.7,
+    "split_val": 0.15
+  },
+  "synth": {
+    "engine": "builtin",
+    "sample_rate": 24000,
+    "ir_duration": 1.4,
+    "max_order": 2,
+    "tail_density": 2600,
+    "motion_segments": 3,
+    "noise_db": -46.0,
+    "gain_db": -3.0,
+    "extra": {}
+  },
+  "plan": {},
+  "coverage": {},
+  "jobs": []
+}
