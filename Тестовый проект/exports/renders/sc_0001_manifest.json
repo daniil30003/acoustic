@@ -1,0 +1,82 @@
+{
+  "scene_id": "sc_0001",
+  "engine": "custom",
+  "sample_rate": 16000,
+  "config": {
+    "sample_rate": 16000,
+    "ir_duration": 0.8,
+    "mic_radius": 0.05,
+    "motion_segments": 1,
+    "noise_db": -46.0,
+    "gain_db": -3.0,
+    "engine_params": {
+      "max_order": 10,
+      "tail_density": 1200
+    }
+  },
+  "room": {
+    "id": "cell_0_0_walk_r1",
+    "cell": "cell_0_0_walk",
+    "motion": "walk",
+    "dims": [
+      7.85,
+      6.52,
+      4.47
+    ],
+    "reflect": 0.55,
+    "t60": 0.354,
+    "abs6": [
+      0.4502,
+      0.4502,
+      0.4502,
+      0.4502,
+      0.4502,
+      0.4502
+    ],
+    "held_out": false
+  },
+  "sources": [
+    {
+      "representative_id": "bells",
+      "class_id": "music",
+      "recording_id": "s-0002",
+      "onset": 1.13,
+      "offset": 5.33,
+      "clip_onset": 35.61,
+      "gain_db": -0.16,
+      "path": [
+        [
+          3.272,
+          3.57,
+          2.684
+        ],
+        [
+          2.965,
+          3.716,
+          2.895
+        ],
+        [
+          2.658,
+          3.862,
+          3.106
+        ]
+      ],
+      "position": [
+        2.965,
+        3.716,
+        2.895
+      ],
+      "motion": "walk",
+      "doa": {
+        "azimuth": 154.57,
+        "elevation": 31.86,
+        "distance": 1.251
+      },
+      "split": "train"
+    }
+  ],
+  "files": {
+    "wav": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\exports\\renders\\sc_0001.wav",
+    "events": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\exports\\renders\\sc_0001_events.csv"
+  }
+}

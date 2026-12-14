@@ -1,0 +1,3258 @@
+{
+  "name": "Тестовый проект",
+  "version": 2,
+  "created": "2026-12-07T03:33:17",
+  "modified": "2026-12-14T08:02:05",
+  "classes": [
+    {
+      "id": "music",
+      "name": "Музыкальные инструменты",
+      "parent": "",
+      "aliases": ""
+    },
+    {
+      "id": "voice",
+      "name": "Голоса",
+      "parent": "",
+      "aliases": ""
+    },
+    {
+      "id": "tehnika",
+      "name": "Техника",
+      "parent": "",
+      "aliases": ""
+    },
+    {
+      "id": "unassigned",
+      "name": "Без класса",
+      "parent": "",
+      "aliases": ""
+    }
+  ],
+  "collections": [
+    {
+      "id": "main",
+      "name": "Проект",
+      "root": ".",
+      "recursive": true,
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "id": "obraztsy",
+      "name": "Образцы",
+      "root": "C:\\Users\\danii\\Downloads\\Образцы",
+      "recursive": true,
+      "enabled": true,
+      "note": ""
+    }
+  ],
+  "representatives": [
+    {
+      "id": "violin",
+      "name": "Скрипка",
+      "class_id": "music",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "guitar",
+      "name": "Гитара",
+      "class_id": "music",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "voice_m",
+      "name": "Мужской голос",
+      "class_id": "voice",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "voice_f",
+      "name": "Женский голос",
+      "class_id": "voice",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "bells",
+      "name": "Bells",
+      "class_id": "music",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "birds",
+      "name": "Birds",
+      "class_id": "voice",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "dog_barkings_and_howlings",
+      "name": "Dog barkings and howlings",
+      "class_id": "voice",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "jet_aircrafts",
+      "name": "Jet aircrafts",
+      "class_id": "tehnika",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "lawn_mower_brush_cutter_and_olive_shaker",
+      "name": "Lawn mower brush cutter and olive shaker",
+      "class_id": "tehnika",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "sirens_and_alarms",
+      "name": "Sirens and alarms",
+      "class_id": "tehnika",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "vehicle_pass-by",
+      "name": "Vehicle pass-by",
+      "class_id": "voice",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "voices",
+      "name": "Voices",
+      "class_id": "voice",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    },
+    {
+      "id": "train",
+      "name": "Train",
+      "class_id": "tehnika",
+      "weight": 1.0,
+      "gain_db": 0.0,
+      "license": "",
+      "note": ""
+    }
+  ],
+  "recordings": [
+    {
+      "id": "allo",
+      "file": "assets/allo.wav",
+      "duration_s": 8.032653,
+      "sample_rate": 44100,
+      "license": "",
+      "note": "allo.wav",
+      "collection_id": "main"
+    },
+    {
+      "id": "verify_gpurir",
+      "file": "assets/verify_gpurir.wav",
+      "duration_s": 14.999937,
+      "sample_rate": 16000,
+      "license": "",
+      "note": "verify_gpurir.wav",
+      "collection_id": "main"
+    },
+    {
+      "id": "destruction-in-the-heads",
+      "file": "assets/destruction-in-the-heads.wav",
+      "duration_s": 3.683265,
+      "sample_rate": 22050,
+      "license": "",
+      "note": "destruction-in-the-heads.wav",
+      "collection_id": "main"
+    },
+    {
+      "id": "destruction-in-the-heads_2",
+      "file": "C:\\Users\\danii\\Downloads\\destruction-in-the-heads.wav",
+      "duration_s": 3.683265,
+      "sample_rate": 22050,
+      "license": "",
+      "note": "destruction-in-the-heads.wav",
+      "collection_id": "main"
+    },
+    {
+      "id": "s-0001",
+      "file": "Образцы\\S-0001.wav",
+      "duration_s": 59.304308,
+      "sample_rate": 44100,
+      "license": "",
+      "note": "S-0001.wav",
+      "collection_id": "obraztsy"
+    },
+    {
+      "id": "s-0002",
+      "file": "Образцы\\S-0002.wav",
+      "duration_s": 123.983265,
+      "sample_rate": 44100,
+      "license": "",
+      "note": "S-0002.wav",
+      "collection_id": "obraztsy"
+    },
+    {
+      "id": "s-0003",
+      "file": "Образцы\\S-0003.wav",
+      "duration_s": 95.734195,
+      "sample_rate": 44100,
+      "license": "",
+      "note": "S-0003.wav",
+      "collection_id": "obraztsy"
+    },
+    {
+      "id": "s-0004",
+      "file": "Образцы\\S-0004.wav",
+      "duration_s": 106.964127,
+      "sample_rate": 44100,
+      "license": "",
+      "note": "S-0004.wav",
+      "collection_id": "obraztsy"
+    },
+    {
+      "id": "s-0005",
+      "file": "Образцы\\S-0005.wav",
+      "duration_s": 233.314104,
+      "sample_rate": 44100,
+      "license": "",
+      "note": "S-0005.wav",
+      "collection_id": "obraztsy"
+    }
+  ],
+  "markings": [
+    {
+      "id": "mk_2af16712",
+      "recording_id": "verify_gpurir",
+      "representative_id": "guitar",
+      "onset": 0.3035,
+      "offset": 3.5303,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_1ac3b1a6",
+      "recording_id": "verify_gpurir",
+      "representative_id": "violin",
+      "onset": 1.7252,
+      "offset": 3.5303,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_214c5028",
+      "recording_id": "verify_gpurir",
+      "representative_id": "voice_f",
+      "onset": 1.7252,
+      "offset": 3.5303,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_5e84e44f",
+      "recording_id": "verify_gpurir",
+      "representative_id": "voice_m",
+      "onset": 1.7252,
+      "offset": 3.5303,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_3d0cf9d9",
+      "recording_id": "destruction-in-the-heads_2",
+      "representative_id": "violin",
+      "onset": 0.0281,
+      "offset": 1.0559,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_1599d017",
+      "recording_id": "destruction-in-the-heads_2",
+      "representative_id": "voice_m",
+      "onset": 1.307,
+      "offset": 2.2105,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_a8e19456",
+      "recording_id": "destruction-in-the-heads_2",
+      "representative_id": "violin",
+      "onset": 1.9681,
+      "offset": 3.3686,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_df9f68e5",
+      "recording_id": "destruction-in-the-heads_2",
+      "representative_id": "voice_m",
+      "onset": 2.2605,
+      "offset": 3.164,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_693415e2",
+      "recording_id": "destruction-in-the-heads",
+      "representative_id": "voice_m",
+      "onset": 0.413,
+      "offset": 1.7778,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_bcab83a7",
+      "recording_id": "destruction-in-the-heads",
+      "representative_id": "voice_m",
+      "onset": 1.8262,
+      "offset": 2.3781,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_8e1fe611",
+      "recording_id": "destruction-in-the-heads",
+      "representative_id": "voice_m",
+      "onset": 2.5468,
+      "offset": 3.3943,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_42e815ca",
+      "recording_id": "allo",
+      "representative_id": "guitar",
+      "onset": 2.8523,
+      "offset": 3.3523,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_b1e000eb",
+      "recording_id": "allo",
+      "representative_id": "guitar",
+      "onset": 2.0195,
+      "offset": 2.3368,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_eac2c374",
+      "recording_id": "s-0001",
+      "representative_id": "birds",
+      "onset": 0.0,
+      "offset": 17.6,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Birds"
+    },
+    {
+      "id": "mk_e7f82799",
+      "recording_id": "s-0001",
+      "representative_id": "lawn_mower_brush_cutter_and_olive_shaker",
+      "onset": 21.17,
+      "offset": 34.83,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Lawn mower brush cutter and olive shaker"
+    },
+    {
+      "id": "mk_5756779c",
+      "recording_id": "s-0001",
+      "representative_id": "bells",
+      "onset": 34.75,
+      "offset": 50.65,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Bells"
+    },
+    {
+      "id": "mk_c87c089e",
+      "recording_id": "s-0001",
+      "representative_id": "birds",
+      "onset": 49.36,
+      "offset": 59.3,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Birds"
+    },
+    {
+      "id": "mk_16255223",
+      "recording_id": "s-0001",
+      "representative_id": "lawn_mower_brush_cutter_and_olive_shaker",
+      "onset": 53.23,
+      "offset": 58.05,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Lawn mower brush cutter and olive shaker"
+    },
+    {
+      "id": "mk_ed5b4b89",
+      "recording_id": "s-0004",
+      "representative_id": "voices",
+      "onset": 28.3,
+      "offset": 34.78,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Voices"
+    },
+    {
+      "id": "mk_cc670c1b",
+      "recording_id": "s-0004",
+      "representative_id": "dog_barkings_and_howlings",
+      "onset": 28.76,
+      "offset": 29.86,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Dog barkings and howlings"
+    },
+    {
+      "id": "mk_bfadd1b5",
+      "recording_id": "s-0004",
+      "representative_id": "sirens_and_alarms",
+      "onset": 46.63,
+      "offset": 51.22,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Sirens and alarms"
+    },
+    {
+      "id": "mk_e865bbd1",
+      "recording_id": "s-0004",
+      "representative_id": "sirens_and_alarms",
+      "onset": 87.28,
+      "offset": 90.39,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Sirens and alarms"
+    },
+    {
+      "id": "mk_55def820",
+      "recording_id": "s-0005",
+      "representative_id": "jet_aircrafts",
+      "onset": 132.91,
+      "offset": 230.91,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Jet aircrafts"
+    },
+    {
+      "id": "mk_7f021a20",
+      "recording_id": "allo",
+      "representative_id": "birds",
+      "onset": 1.145,
+      "offset": 1.645,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_d5da2f2e",
+      "recording_id": "allo",
+      "representative_id": "birds",
+      "onset": 0.2014,
+      "offset": 0.6295,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_5286ceaa",
+      "recording_id": "allo",
+      "representative_id": "birds",
+      "onset": 3.9149,
+      "offset": 4.3361,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    },
+    {
+      "id": "mk_52bf1366",
+      "recording_id": "s-0002",
+      "representative_id": "bells",
+      "onset": 0.0,
+      "offset": 10.31,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Bells"
+    },
+    {
+      "id": "mk_3ba06d75",
+      "recording_id": "s-0002",
+      "representative_id": "birds",
+      "onset": 0.0,
+      "offset": 13.4,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Birds"
+    },
+    {
+      "id": "mk_fdd0bd0c",
+      "recording_id": "s-0002",
+      "representative_id": "bells",
+      "onset": 13.16,
+      "offset": 22.52,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Bells"
+    },
+    {
+      "id": "mk_2ab2a0de",
+      "recording_id": "s-0002",
+      "representative_id": "bells",
+      "onset": 25.22,
+      "offset": 35.06,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Bells"
+    },
+    {
+      "id": "mk_64b70fb1",
+      "recording_id": "s-0002",
+      "representative_id": "bells",
+      "onset": 35.61,
+      "offset": 123.98,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Bells"
+    },
+    {
+      "id": "mk_c15cbab8",
+      "recording_id": "s-0003",
+      "representative_id": "train",
+      "onset": 5.52,
+      "offset": 23.71,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Train"
+    },
+    {
+      "id": "mk_fa51a612",
+      "recording_id": "s-0003",
+      "representative_id": "voices",
+      "onset": 27.88,
+      "offset": 47.82,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Voices"
+    },
+    {
+      "id": "mk_f22981f6",
+      "recording_id": "s-0003",
+      "representative_id": "vehicle_pass-by",
+      "onset": 62.88,
+      "offset": 68.38,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Vehicle pass-by"
+    },
+    {
+      "id": "mk_0cb6c342",
+      "recording_id": "s-0003",
+      "representative_id": "voices",
+      "onset": 68.62,
+      "offset": 95.62,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Voices"
+    },
+    {
+      "id": "mk_c98beb57",
+      "recording_id": "s-0003",
+      "representative_id": "birds",
+      "onset": 91.85,
+      "offset": 95.62,
+      "confidence": 1.0,
+      "source": "import",
+      "note": "",
+      "label": "Birds"
+    },
+    {
+      "id": "mk_a4c6a678",
+      "recording_id": "s-0003",
+      "representative_id": "birds",
+      "onset": 50.5981,
+      "offset": 59.7814,
+      "confidence": 1.0,
+      "source": "manual",
+      "note": "",
+      "label": ""
+    }
+  ],
+  "aliases": {
+    "bells": "bells",
+    "birds": "birds",
+    "dog barkings and howlings": "dog_barkings_and_howlings",
+    "jet aircrafts": "jet_aircrafts",
+    "lawn mower brush cutter and olive shaker": "lawn_mower_brush_cutter_and_olive_shaker",
+    "sirens and alarms": "sirens_and_alarms",
+    "train": "train",
+    "vehicle pass-by": "vehicle_pass-by",
+    "voices": "voices"
+  },
+  "room": {
+    "reflect_min": 0.35,
+    "reflect_max": 0.75,
+    "x_min": 4.0,
+    "x_max": 12.0,
+    "y_min": 3.0,
+    "y_max": 10.0,
+    "z_min": 2.6,
+    "z_max": 5.0,
+    "t60_min": 0.3,
+    "t60_max": 0.9,
+    "motions": [
+      "static",
+      "linear",
+      "walk"
+    ],
+    "bins": 1,
+    "replicates": 2,
+    "mic_radius": 0.05
+  },
+  "scenarios": [
+    {
+      "id": "s_72abbe",
+      "classes": [
+        "music"
+      ],
+      "mass": 1.0
+    },
+    {
+      "id": "s_3fd5f2",
+      "classes": [
+        "voice"
+      ],
+      "mass": 1.0
+    },
+    {
+      "id": "s_e70a87",
+      "classes": [
+        "tehnika"
+      ],
+      "mass": 1.0
+    },
+    {
+      "id": "s_28fc5f",
+      "classes": [
+        "unassigned"
+      ],
+      "mass": 1.0
+    },
+    {
+      "id": "s_18ec13",
+      "classes": [
+        "music",
+        "voice"
+      ],
+      "mass": 0.0
+    },
+    {
+      "id": "s_baa825",
+      "classes": [
+        "music",
+        "tehnika"
+      ],
+      "mass": 2.0
+    },
+    {
+      "id": "s_348a39",
+      "classes": [
+        "music",
+        "unassigned"
+      ],
+      "mass": 2.0
+    },
+    {
+      "id": "s_96d92b",
+      "classes": [
+        "voice",
+        "tehnika"
+      ],
+      "mass": 2.0
+    },
+    {
+      "id": "s_6414f1",
+      "classes": [
+        "voice",
+        "unassigned"
+      ],
+      "mass": 2.0
+    },
+    {
+      "id": "s_a1bf58",
+      "classes": [
+        "tehnika",
+        "unassigned"
+      ],
+      "mass": 2.0
+    }
+  ],
+  "sampling": {
+    "test_new_conditions": true,
+    "test_room_share": 0.25,
+    "test_sector_share": 0.23,
+    "allow_triples": false,
+    "split_test": 0.06,
+    "budget": 24,
+    "seed": 999999,
+    "scene_duration": 6.0,
+    "max_polyphony": 3,
+    "overlap": 0.45,
+    "azimuth_sectors": 10,
+    "distance_min": 1.2,
+    "distance_max": 5.5,
+    "elevation_min": -25.0,
+    "elevation_max": 45.0,
+    "snr_min": 6.0,
+    "snr_max": 26.0,
+    "split_train": 0.64,
+    "split_val": 0.3
+  },
+  "synth": {
+    "engine": "ism_custom",
+    "sample_rate": 24000,
+    "ir_duration": 1.4,
+    "max_order": 2,
+    "tail_density": 2600,
+    "motion_segments": 3,
+    "noise_db": -46.0,
+    "gain_db": -3.0,
+    "extra": {}
+  },
+  "plan": {
+    "scenes": [
+      {
+        "id": "sc_0001",
+        "scenario_id": "s_72abbe",
+        "classes": [
+          "music"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_walk_r1",
+          "cell": "cell_0_0_walk",
+          "motion": "walk",
+          "dims": [
+            7.85,
+            6.52,
+            4.47
+          ],
+          "reflect": 0.55,
+          "t60": 0.354,
+          "abs6": [
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "bells",
+            "class_id": "music",
+            "recording_id": "s-0002",
+            "onset": 1.13,
+            "offset": 5.33,
+            "clip_onset": 35.61,
+            "gain_db": -0.16,
+            "path": [
+              [
+                3.272,
+                3.57,
+                2.684
+              ],
+              [
+                2.965,
+                3.716,
+                2.895
+              ],
+              [
+                2.658,
+                3.862,
+                3.106
+              ]
+            ],
+            "position": [
+              2.965,
+              3.716,
+              2.895
+            ],
+            "motion": "walk",
+            "doa": {
+              "azimuth": 154.57,
+              "elevation": 31.86,
+              "distance": 1.251
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 654387,
+        "snr": 20.6
+      },
+      {
+        "id": "sc_0002",
+        "scenario_id": "s_72abbe",
+        "classes": [
+          "music"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_static_r1",
+          "cell": "cell_0_0_static",
+          "motion": "static",
+          "dims": [
+            8.11,
+            6.51,
+            4.44
+          ],
+          "reflect": 0.699,
+          "t60": 0.533,
+          "abs6": [
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "bells",
+            "class_id": "music",
+            "recording_id": "s-0002",
+            "onset": 0.19,
+            "offset": 4.39,
+            "clip_onset": 13.16,
+            "gain_db": 1.05,
+            "path": [
+              [
+                2.605,
+                5.187,
+                2.087
+              ]
+            ],
+            "position": [
+              2.605,
+              5.187,
+              2.087
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 126.88,
+              "elevation": -3.16,
+              "distance": 2.419
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 827073,
+        "snr": 14.8
+      },
+      {
+        "id": "sc_0003",
+        "scenario_id": "s_72abbe",
+        "classes": [
+          "music"
+        ],
+        "split": "val",
+        "room": {
+          "id": "cell_0_0_linear_r1",
+          "cell": "cell_0_0_linear",
+          "motion": "linear",
+          "dims": [
+            7.94,
+            6.53,
+            3.5
+          ],
+          "reflect": 0.557,
+          "t60": 0.322,
+          "abs6": [
+            0.443,
+            0.443,
+            0.443,
+            0.443,
+            0.443,
+            0.443
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "violin",
+            "class_id": "music",
+            "recording_id": "destruction-in-the-heads_2",
+            "onset": 0.805,
+            "offset": 1.833,
+            "clip_onset": 0.028,
+            "gain_db": 0.85,
+            "path": [
+              [
+                1.865,
+                2.784,
+                2.905
+              ],
+              [
+                1.419,
+                2.682,
+                3.15
+              ],
+              [
+                1.419,
+                2.682,
+                3.15
+              ]
+            ],
+            "position": [
+              1.419,
+              2.682,
+              3.15
+            ],
+            "motion": "linear",
+            "doa": {
+              "azimuth": 192.87,
+              "elevation": 28.14,
+              "distance": 2.968
+            },
+            "split": "val"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 17900,
+        "snr": 6.8
+      },
+      {
+        "id": "sc_0004",
+        "scenario_id": "s_3fd5f2",
+        "classes": [
+          "voice"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_static_r0",
+          "cell": "cell_0_0_static",
+          "motion": "static",
+          "dims": [
+            7.91,
+            6.57,
+            4.14
+          ],
+          "reflect": 0.434,
+          "t60": 0.274,
+          "abs6": [
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "voices",
+            "class_id": "voice",
+            "recording_id": "s-0003",
+            "onset": 0.995,
+            "offset": 5.195,
+            "clip_onset": 68.62,
+            "gain_db": -0.16,
+            "path": [
+              [
+                5.222,
+                4.278,
+                3.61
+              ]
+            ],
+            "position": [
+              5.222,
+              4.278,
+              3.61
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 38.11,
+              "elevation": 43.73,
+              "distance": 2.228
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 242675,
+        "snr": 7.8
+      },
+      {
+        "id": "sc_0005",
+        "scenario_id": "s_3fd5f2",
+        "classes": [
+          "voice"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_walk_r1",
+          "cell": "cell_0_0_walk",
+          "motion": "walk",
+          "dims": [
+            7.85,
+            6.52,
+            4.47
+          ],
+          "reflect": 0.55,
+          "t60": 0.354,
+          "abs6": [
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "voice_f",
+            "class_id": "voice",
+            "recording_id": "verify_gpurir",
+            "onset": 0.389,
+            "offset": 2.194,
+            "clip_onset": 1.725,
+            "gain_db": 1.76,
+            "path": [
+              [
+                3.398,
+                1.488,
+                2.718
+              ],
+              [
+                3.288,
+                1.117,
+                2.819
+              ],
+              [
+                3.178,
+                0.746,
+                2.92
+              ]
+            ],
+            "position": [
+              3.288,
+              1.117,
+              2.819
+            ],
+            "motion": "walk",
+            "doa": {
+              "azimuth": 253.44,
+              "elevation": 14.64,
+              "distance": 2.311
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 979393,
+        "snr": 17.3
+      },
+      {
+        "id": "sc_0006",
+        "scenario_id": "s_3fd5f2",
+        "classes": [
+          "voice"
+        ],
+        "split": "val",
+        "room": {
+          "id": "cell_0_0_static_r1",
+          "cell": "cell_0_0_static",
+          "motion": "static",
+          "dims": [
+            8.11,
+            6.51,
+            4.44
+          ],
+          "reflect": 0.699,
+          "t60": 0.533,
+          "abs6": [
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "birds",
+            "class_id": "voice",
+            "recording_id": "s-0003",
+            "onset": 0.062,
+            "offset": 3.832,
+            "clip_onset": 91.85,
+            "gain_db": 1.5,
+            "path": [
+              [
+                7.76,
+                4.471,
+                3.924
+              ]
+            ],
+            "position": [
+              7.76,
+              4.471,
+              3.924
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 18.17,
+              "elevation": 23.6,
+              "distance": 4.256
+            },
+            "split": "val"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 199739,
+        "snr": 16.2
+      },
+      {
+        "id": "sc_0007",
+        "scenario_id": "s_e70a87",
+        "classes": [
+          "tehnika"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_static_r0",
+          "cell": "cell_0_0_static",
+          "motion": "static",
+          "dims": [
+            7.91,
+            6.57,
+            4.14
+          ],
+          "reflect": 0.434,
+          "t60": 0.274,
+          "abs6": [
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "lawn_mower_brush_cutter_and_olive_shaker",
+            "class_id": "tehnika",
+            "recording_id": "s-0001",
+            "onset": 0.925,
+            "offset": 5.125,
+            "clip_onset": 53.23,
+            "gain_db": 1.66,
+            "path": [
+              [
+                3.852,
+                6.22,
+                2.151
+              ]
+            ],
+            "position": [
+              3.852,
+              6.22,
+              2.151
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 92.02,
+              "elevation": 1.57,
+              "distance": 2.938
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 378889,
+        "snr": 16.1
+      },
+      {
+        "id": "sc_0008",
+        "scenario_id": "s_e70a87",
+        "classes": [
+          "tehnika"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_linear_r1",
+          "cell": "cell_0_0_linear",
+          "motion": "linear",
+          "dims": [
+            7.94,
+            6.53,
+            3.5
+          ],
+          "reflect": 0.557,
+          "t60": 0.322,
+          "abs6": [
+            0.443,
+            0.443,
+            0.443,
+            0.443,
+            0.443,
+            0.443
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "jet_aircrafts",
+            "class_id": "tehnika",
+            "recording_id": "s-0005",
+            "onset": 0.162,
+            "offset": 4.362,
+            "clip_onset": 132.91,
+            "gain_db": -0.95,
+            "path": [
+              [
+                1.486,
+                0.765,
+                2.561
+              ],
+              [
+                1.074,
+                0.35,
+                2.695
+              ],
+              [
+                1.074,
+                0.35,
+                2.695
+              ]
+            ],
+            "position": [
+              1.074,
+              0.35,
+              2.695
+            ],
+            "motion": "linear",
+            "doa": {
+              "azimuth": 225.18,
+              "elevation": 12.96,
+              "distance": 4.217
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 34194,
+        "snr": 13.4
+      },
+      {
+        "id": "sc_0009",
+        "scenario_id": "s_e70a87",
+        "classes": [
+          "tehnika"
+        ],
+        "split": "val",
+        "room": {
+          "id": "cell_0_0_static_r1",
+          "cell": "cell_0_0_static",
+          "motion": "static",
+          "dims": [
+            8.11,
+            6.51,
+            4.44
+          ],
+          "reflect": 0.699,
+          "t60": 0.533,
+          "abs6": [
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "train",
+            "class_id": "tehnika",
+            "recording_id": "s-0003",
+            "onset": 0.245,
+            "offset": 4.445,
+            "clip_onset": 5.52,
+            "gain_db": -0.5,
+            "path": [
+              [
+                4.406,
+                0.669,
+                1.322
+              ]
+            ],
+            "position": [
+              4.406,
+              0.669,
+              1.322
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 277.72,
+              "elevation": -18.98,
+              "distance": 2.76
+            },
+            "split": "val"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 306288,
+        "snr": 14.9
+      },
+      {
+        "id": "sc_0010",
+        "scenario_id": "s_baa825",
+        "classes": [
+          "music",
+          "tehnika"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_linear_r1",
+          "cell": "cell_0_0_linear",
+          "motion": "linear",
+          "dims": [
+            7.94,
+            6.53,
+            3.5
+          ],
+          "reflect": 0.557,
+          "t60": 0.322,
+          "abs6": [
+            0.443,
+            0.443,
+            0.443,
+            0.443,
+            0.443,
+            0.443
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "bells",
+            "class_id": "music",
+            "recording_id": "s-0002",
+            "onset": 0.884,
+            "offset": 5.084,
+            "clip_onset": 35.61,
+            "gain_db": 1.71,
+            "path": [
+              [
+                2.189,
+                3.598,
+                2.415
+              ],
+              [
+                1.635,
+                3.702,
+                2.622
+              ],
+              [
+                1.082,
+                3.805,
+                2.828
+              ]
+            ],
+            "position": [
+              1.635,
+              3.702,
+              2.622
+            ],
+            "motion": "linear",
+            "doa": {
+              "azimuth": 169.41,
+              "elevation": 20.15,
+              "distance": 2.53
+            },
+            "split": "train"
+          },
+          {
+            "representative_id": "lawn_mower_brush_cutter_and_olive_shaker",
+            "class_id": "tehnika",
+            "recording_id": "s-0001",
+            "onset": 0.0,
+            "offset": 4.2,
+            "clip_onset": 53.23,
+            "gain_db": -0.54,
+            "path": [
+              [
+                4.18,
+                5.67,
+                0.957
+              ],
+              [
+                4.225,
+                6.18,
+                0.789
+              ],
+              [
+                4.225,
+                6.18,
+                0.789
+              ]
+            ],
+            "position": [
+              4.225,
+              6.18,
+              0.789
+            ],
+            "motion": "linear",
+            "doa": {
+              "azimuth": 85.0,
+              "elevation": -18.18,
+              "distance": 3.08
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 186007,
+        "snr": 20.9
+      },
+      {
+        "id": "sc_0011",
+        "scenario_id": "s_baa825",
+        "classes": [
+          "music",
+          "tehnika"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_walk_r1",
+          "cell": "cell_0_0_walk",
+          "motion": "walk",
+          "dims": [
+            7.85,
+            6.52,
+            4.47
+          ],
+          "reflect": 0.55,
+          "t60": 0.354,
+          "abs6": [
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "bells",
+            "class_id": "music",
+            "recording_id": "s-0002",
+            "onset": 0.299,
+            "offset": 4.499,
+            "clip_onset": 0.0,
+            "gain_db": 0.86,
+            "path": [
+              [
+                1.59,
+                0.627,
+                3.661
+              ],
+              [
+                1.344,
+                0.35,
+                3.811
+              ],
+              [
+                1.344,
+                0.35,
+                3.811
+              ]
+            ],
+            "position": [
+              1.344,
+              0.35,
+              3.811
+            ],
+            "motion": "walk",
+            "doa": {
+              "azimuth": 228.43,
+              "elevation": 22.06,
+              "distance": 4.197
+            },
+            "split": "train"
+          },
+          {
+            "representative_id": "jet_aircrafts",
+            "class_id": "tehnika",
+            "recording_id": "s-0005",
+            "onset": 1.8,
+            "offset": 6.0,
+            "clip_onset": 132.91,
+            "gain_db": 0.75,
+            "path": [
+              [
+                5.99,
+                4.78,
+                3.302
+              ],
+              [
+                6.287,
+                4.999,
+                3.456
+              ],
+              [
+                6.585,
+                5.218,
+                3.61
+              ]
+            ],
+            "position": [
+              6.287,
+              4.999,
+              3.456
+            ],
+            "motion": "walk",
+            "doa": {
+              "azimuth": 36.36,
+              "elevation": 22.6,
+              "distance": 3.177
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 841088,
+        "snr": 17.4
+      },
+      {
+        "id": "sc_0012",
+        "scenario_id": "s_baa825",
+        "classes": [
+          "music",
+          "tehnika"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_static_r0",
+          "cell": "cell_0_0_static",
+          "motion": "static",
+          "dims": [
+            7.91,
+            6.57,
+            4.14
+          ],
+          "reflect": 0.434,
+          "t60": 0.274,
+          "abs6": [
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "bells",
+            "class_id": "music",
+            "recording_id": "s-0002",
+            "onset": 0.296,
+            "offset": 4.496,
+            "clip_onset": 35.61,
+            "gain_db": 0.16,
+            "path": [
+              [
+                2.393,
+                6.22,
+                2.134
+              ]
+            ],
+            "position": [
+              2.393,
+              6.22,
+              2.134
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 118.02,
+              "elevation": 1.1,
+              "distance": 3.325
+            },
+            "split": "train"
+          },
+          {
+            "representative_id": "jet_aircrafts",
+            "class_id": "tehnika",
+            "recording_id": "s-0005",
+            "onset": 1.8,
+            "offset": 6.0,
+            "clip_onset": 132.91,
+            "gain_db": -0.02,
+            "path": [
+              [
+                6.23,
+                4.463,
+                2.685
+              ]
+            ],
+            "position": [
+              6.23,
+              4.463,
+              2.685
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 27.38,
+              "elevation": 13.5,
+              "distance": 2.635
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 379219,
+        "snr": 21.8
+      },
+      {
+        "id": "sc_0013",
+        "scenario_id": "s_baa825",
+        "classes": [
+          "music",
+          "tehnika"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_linear_r1",
+          "cell": "cell_0_0_linear",
+          "motion": "linear",
+          "dims": [
+            7.94,
+            6.53,
+            3.5
+          ],
+          "reflect": 0.557,
+          "t60": 0.322,
+          "abs6": [
+            0.443,
+            0.443,
+            0.443,
+            0.443,
+            0.443,
+            0.443
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "bells",
+            "class_id": "music",
+            "recording_id": "s-0002",
+            "onset": 0.275,
+            "offset": 4.475,
+            "clip_onset": 25.22,
+            "gain_db": 0.59,
+            "path": [
+              [
+                0.936,
+                2.833,
+                2.259
+              ],
+              [
+                0.35,
+                2.75,
+                2.357
+              ],
+              [
+                0.35,
+                2.75,
+                2.357
+              ]
+            ],
+            "position": [
+              0.35,
+              2.75,
+              2.357
+            ],
+            "motion": "linear",
+            "doa": {
+              "azimuth": 188.1,
+              "elevation": 9.43,
+              "distance": 3.707
+            },
+            "split": "train"
+          },
+          {
+            "representative_id": "lawn_mower_brush_cutter_and_olive_shaker",
+            "class_id": "tehnika",
+            "recording_id": "s-0001",
+            "onset": 0.0,
+            "offset": 4.2,
+            "clip_onset": 53.23,
+            "gain_db": -1.33,
+            "path": [
+              [
+                3.582,
+                3.643,
+                2.13
+              ],
+              [
+                3.23,
+                3.985,
+                2.475
+              ],
+              [
+                2.878,
+                4.328,
+                2.82
+              ]
+            ],
+            "position": [
+              3.23,
+              3.985,
+              2.475
+            ],
+            "motion": "linear",
+            "doa": {
+              "azimuth": 135.76,
+              "elevation": 35.08,
+              "distance": 1.262
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 516055,
+        "snr": 14.5
+      },
+      {
+        "id": "sc_0014",
+        "scenario_id": "s_baa825",
+        "classes": [
+          "music",
+          "tehnika"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_static_r0",
+          "cell": "cell_0_0_static",
+          "motion": "static",
+          "dims": [
+            7.91,
+            6.57,
+            4.14
+          ],
+          "reflect": 0.434,
+          "t60": 0.274,
+          "abs6": [
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "bells",
+            "class_id": "music",
+            "recording_id": "s-0002",
+            "onset": 0.167,
+            "offset": 4.367,
+            "clip_onset": 0.0,
+            "gain_db": -0.23,
+            "path": [
+              [
+                1.717,
+                4.438,
+                2.273
+              ]
+            ],
+            "position": [
+              1.717,
+              4.438,
+              2.273
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 152.73,
+              "elevation": 4.62,
+              "distance": 2.526
+            },
+            "split": "train"
+          },
+          {
+            "representative_id": "jet_aircrafts",
+            "class_id": "tehnika",
+            "recording_id": "s-0005",
+            "onset": 0.0,
+            "offset": 4.2,
+            "clip_onset": 132.91,
+            "gain_db": -0.12,
+            "path": [
+              [
+                6.205,
+                3.96,
+                3.402
+              ]
+            ],
+            "position": [
+              6.205,
+              3.96,
+              3.402
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 16.71,
+              "elevation": 29.56,
+              "distance": 2.7
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 902830,
+        "snr": 11.6
+      },
+      {
+        "id": "sc_0015",
+        "scenario_id": "s_baa825",
+        "classes": [
+          "music",
+          "tehnika"
+        ],
+        "split": "val",
+        "room": {
+          "id": "cell_0_0_static_r1",
+          "cell": "cell_0_0_static",
+          "motion": "static",
+          "dims": [
+            8.11,
+            6.51,
+            4.44
+          ],
+          "reflect": 0.699,
+          "t60": 0.533,
+          "abs6": [
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "violin",
+            "class_id": "music",
+            "recording_id": "destruction-in-the-heads_2",
+            "onset": 0.324,
+            "offset": 1.724,
+            "clip_onset": 1.968,
+            "gain_db": 1.58,
+            "path": [
+              [
+                3.775,
+                4.902,
+                3.025
+              ]
+            ],
+            "position": [
+              3.775,
+              4.902,
+              3.025
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 99.64,
+              "elevation": 25.71,
+              "distance": 1.855
+            },
+            "split": "val"
+          },
+          {
+            "representative_id": "train",
+            "class_id": "tehnika",
+            "recording_id": "s-0003",
+            "onset": 1.8,
+            "offset": 6.0,
+            "clip_onset": 5.52,
+            "gain_db": -0.13,
+            "path": [
+              [
+                6.061,
+                5.719,
+                4.09
+              ]
+            ],
+            "position": [
+              6.061,
+              5.719,
+              4.09
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 50.85,
+              "elevation": 30.48,
+              "distance": 3.687
+            },
+            "split": "val"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 708994,
+        "snr": 16.8
+      },
+      {
+        "id": "sc_0016",
+        "scenario_id": "s_baa825",
+        "classes": [
+          "music",
+          "tehnika"
+        ],
+        "split": "val",
+        "room": {
+          "id": "cell_0_0_walk_r1",
+          "cell": "cell_0_0_walk",
+          "motion": "walk",
+          "dims": [
+            7.85,
+            6.52,
+            4.47
+          ],
+          "reflect": 0.55,
+          "t60": 0.354,
+          "abs6": [
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "violin",
+            "class_id": "music",
+            "recording_id": "destruction-in-the-heads_2",
+            "onset": 0.399,
+            "offset": 1.799,
+            "clip_onset": 1.968,
+            "gain_db": -0.96,
+            "path": [
+              [
+                3.914,
+                0.714,
+                1.645
+              ],
+              [
+                3.912,
+                0.35,
+                1.561
+              ],
+              [
+                3.912,
+                0.35,
+                1.561
+              ]
+            ],
+            "position": [
+              3.912,
+              0.35,
+              1.561
+            ],
+            "motion": "walk",
+            "doa": {
+              "azimuth": 269.75,
+              "elevation": -13.04,
+              "distance": 2.987
+            },
+            "split": "val"
+          },
+          {
+            "representative_id": "train",
+            "class_id": "tehnika",
+            "recording_id": "s-0003",
+            "onset": 1.8,
+            "offset": 6.0,
+            "clip_onset": 5.52,
+            "gain_db": 0.23,
+            "path": [
+              [
+                2.619,
+                3.041,
+                2.118
+              ],
+              [
+                2.226,
+                2.975,
+                2.083
+              ],
+              [
+                1.834,
+                2.909,
+                2.047
+              ]
+            ],
+            "position": [
+              2.226,
+              2.975,
+              2.083
+            ],
+            "motion": "walk",
+            "doa": {
+              "azimuth": 189.52,
+              "elevation": -5.06,
+              "distance": 1.729
+            },
+            "split": "val"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 243848,
+        "snr": 8.6
+      },
+      {
+        "id": "sc_0017",
+        "scenario_id": "s_96d92b",
+        "classes": [
+          "voice",
+          "tehnika"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_walk_r1",
+          "cell": "cell_0_0_walk",
+          "motion": "walk",
+          "dims": [
+            7.85,
+            6.52,
+            4.47
+          ],
+          "reflect": 0.55,
+          "t60": 0.354,
+          "abs6": [
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502,
+            0.4502
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "dog_barkings_and_howlings",
+            "class_id": "voice",
+            "recording_id": "s-0004",
+            "onset": 0.799,
+            "offset": 1.899,
+            "clip_onset": 28.76,
+            "gain_db": 1.34,
+            "path": [
+              [
+                3.211,
+                2.503,
+                3.139
+              ],
+              [
+                3.004,
+                2.284,
+                3.401
+              ],
+              [
+                2.796,
+                2.064,
+                3.664
+              ]
+            ],
+            "position": [
+              3.004,
+              2.284,
+              3.401
+            ],
+            "motion": "walk",
+            "doa": {
+              "azimuth": 226.66,
+              "elevation": 40.99,
+              "distance": 1.778
+            },
+            "split": "train"
+          },
+          {
+            "representative_id": "lawn_mower_brush_cutter_and_olive_shaker",
+            "class_id": "tehnika",
+            "recording_id": "s-0001",
+            "onset": 0.0,
+            "offset": 4.2,
+            "clip_onset": 21.17,
+            "gain_db": -1.01,
+            "path": [
+              [
+                3.811,
+                5.806,
+                3.035
+              ],
+              [
+                3.795,
+                6.17,
+                3.15
+              ],
+              [
+                3.795,
+                6.17,
+                3.15
+              ]
+            ],
+            "position": [
+              3.795,
+              6.17,
+              3.15
+            ],
+            "motion": "walk",
+            "doa": {
+              "azimuth": 92.55,
+              "elevation": 17.43,
+              "distance": 3.053
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 278894,
+        "snr": 24.9
+      },
+      {
+        "id": "sc_0018",
+        "scenario_id": "s_96d92b",
+        "classes": [
+          "voice",
+          "tehnika"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_linear_r1",
+          "cell": "cell_0_0_linear",
+          "motion": "linear",
+          "dims": [
+            7.94,
+            6.53,
+            3.5
+          ],
+          "reflect": 0.557,
+          "t60": 0.322,
+          "abs6": [
+            0.443,
+            0.443,
+            0.443,
+            0.443,
+            0.443,
+            0.443
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "dog_barkings_and_howlings",
+            "class_id": "voice",
+            "recording_id": "s-0004",
+            "onset": 0.995,
+            "offset": 2.095,
+            "clip_onset": 28.76,
+            "gain_db": -1.78,
+            "path": [
+              [
+                5.58,
+                5.119,
+                1.99
+              ],
+              [
+                5.972,
+                5.569,
+                2.048
+              ],
+              [
+                6.364,
+                6.02,
+                2.106
+              ]
+            ],
+            "position": [
+              5.972,
+              5.569,
+              2.048
+            ],
+            "motion": "linear",
+            "doa": {
+              "azimuth": 49.02,
+              "elevation": 5.58,
+              "distance": 3.067
+            },
+            "split": "train"
+          },
+          {
+            "representative_id": "jet_aircrafts",
+            "class_id": "tehnika",
+            "recording_id": "s-0005",
+            "onset": 0.0,
+            "offset": 4.2,
+            "clip_onset": 132.91,
+            "gain_db": -1.98,
+            "path": [
+              [
+                3.397,
+                3.846,
+                1.475
+              ],
+              [
+                2.997,
+                4.251,
+                1.284
+              ],
+              [
+                2.598,
+                4.656,
+                1.093
+              ]
+            ],
+            "position": [
+              2.997,
+              4.251,
+              1.284
+            ],
+            "motion": "linear",
+            "doa": {
+              "azimuth": 134.61,
+              "elevation": -18.58,
+              "distance": 1.462
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 583514,
+        "snr": 12.5
+      },
+      {
+        "id": "sc_0019",
+        "scenario_id": "s_96d92b",
+        "classes": [
+          "voice",
+          "tehnika"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_static_r1",
+          "cell": "cell_0_0_static",
+          "motion": "static",
+          "dims": [
+            8.11,
+            6.51,
+            4.44
+          ],
+          "reflect": 0.699,
+          "t60": 0.533,
+          "abs6": [
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "voices",
+            "class_id": "voice",
+            "recording_id": "s-0003",
+            "onset": 0.412,
+            "offset": 4.612,
+            "clip_onset": 68.62,
+            "gain_db": 0.87,
+            "path": [
+              [
+                7.76,
+                5.188,
+                3.536
+              ]
+            ],
+            "position": [
+              7.76,
+              5.188,
+              3.536
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 27.55,
+              "elevation": 17.48,
+              "distance": 4.381
+            },
+            "split": "train"
+          },
+          {
+            "representative_id": "lawn_mower_brush_cutter_and_olive_shaker",
+            "class_id": "tehnika",
+            "recording_id": "s-0001",
+            "onset": 0.0,
+            "offset": 4.2,
+            "clip_onset": 21.17,
+            "gain_db": 1.1,
+            "path": [
+              [
+                0.35,
+                4.593,
+                1.732
+              ]
+            ],
+            "position": [
+              0.35,
+              4.593,
+              1.732
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 160.14,
+              "elevation": -7.06,
+              "distance": 3.969
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 801829,
+        "snr": 7.9
+      },
+      {
+        "id": "sc_0020",
+        "scenario_id": "s_96d92b",
+        "classes": [
+          "voice",
+          "tehnika"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_static_r0",
+          "cell": "cell_0_0_static",
+          "motion": "static",
+          "dims": [
+            7.91,
+            6.57,
+            4.14
+          ],
+          "reflect": 0.434,
+          "t60": 0.274,
+          "abs6": [
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "voice_f",
+            "class_id": "voice",
+            "recording_id": "verify_gpurir",
+            "onset": 0.775,
+            "offset": 2.58,
+            "clip_onset": 1.725,
+            "gain_db": -0.54,
+            "path": [
+              [
+                1.024,
+                2.509,
+                1.124
+              ]
+            ],
+            "position": [
+              1.024,
+              2.509,
+              1.124
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 194.83,
+              "elevation": -17.33,
+              "distance": 3.176
+            },
+            "split": "train"
+          },
+          {
+            "representative_id": "jet_aircrafts",
+            "class_id": "tehnika",
+            "recording_id": "s-0005",
+            "onset": 1.8,
+            "offset": 6.0,
+            "clip_onset": 132.91,
+            "gain_db": -1.12,
+            "path": [
+              [
+                2.002,
+                0.952,
+                3.633
+              ]
+            ],
+            "position": [
+              2.002,
+              0.952,
+              3.633
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 230.07,
+              "elevation": 27.2,
+              "distance": 3.421
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 270245,
+        "snr": 11.7
+      },
+      {
+        "id": "sc_0021",
+        "scenario_id": "s_96d92b",
+        "classes": [
+          "voice",
+          "tehnika"
+        ],
+        "split": "train",
+        "room": {
+          "id": "cell_0_0_linear_r1",
+          "cell": "cell_0_0_linear",
+          "motion": "linear",
+          "dims": [
+            7.94,
+            6.53,
+            3.5
+          ],
+          "reflect": 0.557,
+          "t60": 0.322,
+          "abs6": [
+            0.443,
+            0.443,
+            0.443,
+            0.443,
+            0.443,
+            0.443
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "vehicle_pass-by",
+            "class_id": "voice",
+            "recording_id": "s-0003",
+            "onset": 0.923,
+            "offset": 5.123,
+            "clip_onset": 62.88,
+            "gain_db": -0.98,
+            "path": [
+              [
+                3.775,
+                1.436,
+                2.905
+              ],
+              [
+                3.733,
+                1.048,
+                3.15
+              ],
+              [
+                3.733,
+                1.048,
+                3.15
+              ]
+            ],
+            "position": [
+              3.733,
+              1.048,
+              3.15
+            ],
+            "motion": "linear",
+            "doa": {
+              "azimuth": 263.9,
+              "elevation": 32.13,
+              "distance": 2.632
+            },
+            "split": "train"
+          },
+          {
+            "representative_id": "lawn_mower_brush_cutter_and_olive_shaker",
+            "class_id": "tehnika",
+            "recording_id": "s-0001",
+            "onset": 0.0,
+            "offset": 4.2,
+            "clip_onset": 21.17,
+            "gain_db": -0.07,
+            "path": [
+              [
+                1.633,
+                2.662,
+                1.472
+              ],
+              [
+                1.056,
+                2.513,
+                1.403
+              ],
+              [
+                0.479,
+                2.364,
+                1.334
+              ]
+            ],
+            "position": [
+              1.056,
+              2.513,
+              1.403
+            ],
+            "motion": "linear",
+            "doa": {
+              "azimuth": 194.46,
+              "elevation": -6.57,
+              "distance": 3.029
+            },
+            "split": "train"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 528437,
+        "snr": 9.4
+      },
+      {
+        "id": "sc_0022",
+        "scenario_id": "s_96d92b",
+        "classes": [
+          "voice",
+          "tehnika"
+        ],
+        "split": "val",
+        "room": {
+          "id": "cell_0_0_static_r0",
+          "cell": "cell_0_0_static",
+          "motion": "static",
+          "dims": [
+            7.91,
+            6.57,
+            4.14
+          ],
+          "reflect": 0.434,
+          "t60": 0.274,
+          "abs6": [
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658,
+            0.5658
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "birds",
+            "class_id": "voice",
+            "recording_id": "s-0001",
+            "onset": 0.609,
+            "offset": 4.809,
+            "clip_onset": 0.0,
+            "gain_db": 1.57,
+            "path": [
+              [
+                0.464,
+                0.35,
+                1.771
+              ]
+            ],
+            "position": [
+              0.464,
+              0.35,
+              1.771
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 220.06,
+              "elevation": -3.75,
+              "distance": 4.57
+            },
+            "split": "val"
+          },
+          {
+            "representative_id": "train",
+            "class_id": "tehnika",
+            "recording_id": "s-0003",
+            "onset": 0.0,
+            "offset": 4.2,
+            "clip_onset": 5.52,
+            "gain_db": 0.07,
+            "path": [
+              [
+                5.204,
+                4.877,
+                2.454
+              ]
+            ],
+            "position": [
+              5.204,
+              4.877,
+              2.454
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 51.89,
+              "elevation": 10.74,
+              "distance": 2.059
+            },
+            "split": "val"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 336315,
+        "snr": 9.1
+      },
+      {
+        "id": "sc_0023",
+        "scenario_id": "s_96d92b",
+        "classes": [
+          "voice",
+          "tehnika"
+        ],
+        "split": "val",
+        "room": {
+          "id": "cell_0_0_static_r1",
+          "cell": "cell_0_0_static",
+          "motion": "static",
+          "dims": [
+            8.11,
+            6.51,
+            4.44
+          ],
+          "reflect": 0.699,
+          "t60": 0.533,
+          "abs6": [
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008,
+            0.3008
+          ],
+          "held_out": false
+        },
+        "sources": [
+          {
+            "representative_id": "birds",
+            "class_id": "voice",
+            "recording_id": "allo",
+            "onset": 0.714,
+            "offset": 1.214,
+            "clip_onset": 1.145,
+            "gain_db": -0.48,
+            "path": [
+              [
+                3.654,
+                0.747,
+                2.707
+              ]
+            ],
+            "position": [
+              3.654,
+              0.747,
+              2.707
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 260.92,
+              "elevation": 10.85,
+              "distance": 2.586
+            },
+            "split": "val"
+          },
+          {
+            "representative_id": "train",
+            "class_id": "tehnika",
+            "recording_id": "s-0003",
+            "onset": 0.0,
+            "offset": 4.2,
+            "clip_onset": 5.52,
+            "gain_db": 0.82,
+            "path": [
+              [
+                3.632,
+                5.165,
+                4.007
+              ]
+            ],
+            "position": [
+              3.632,
+              5.165,
+              4.007
+            ],
+            "motion": "static",
+            "doa": {
+              "azimuth": 102.49,
+              "elevation": 42.42,
+              "distance": 2.649
+            },
+            "split": "val"
+          }
+        ],
+        "duration": 6.0,
+        "seed": 270095,
+        "snr": 22.1
+      }
+    ],
+    "coverage": {
+      "scenes": 23,
+      "budget": 24,
+      "seed": 999999,
+      "classes": 4,
+      "representatives": 13,
+      "scenarios": {
+        "s_72abbe": {
+          "classes": [
+            "music"
+          ],
+          "requested": 3,
+          "scenes": 3,
+          "by_split": {
+            "train": 2,
+            "val": 1,
+            "test": 0
+          }
+        },
+        "s_3fd5f2": {
+          "classes": [
+            "voice"
+          ],
+          "requested": 3,
+          "scenes": 3,
+          "by_split": {
+            "train": 2,
+            "val": 1,
+            "test": 0
+          }
+        },
+        "s_e70a87": {
+          "classes": [
+            "tehnika"
+          ],
+          "requested": 3,
+          "scenes": 3,
+          "by_split": {
+            "train": 2,
+            "val": 1,
+            "test": 0
+          }
+        },
+        "s_baa825": {
+          "classes": [
+            "music",
+            "tehnika"
+          ],
+          "requested": 7,
+          "scenes": 7,
+          "by_split": {
+            "train": 5,
+            "val": 2,
+            "test": 0
+          }
+        },
+        "s_96d92b": {
+          "classes": [
+            "voice",
+            "tehnika"
+          ],
+          "requested": 7,
+          "scenes": 7,
+          "by_split": {
+            "train": 5,
+            "val": 2,
+            "test": 0
+          }
+        }
+      },
+      "pairs": {
+        "s_72abbe": {
+          "total": 3,
+          "covered": 2,
+          "coverage": 0.6666666666666666,
+          "min": 1,
+          "mean": 1.5,
+          "max": 2
+        },
+        "s_3fd5f2": {
+          "total": 6,
+          "covered": 3,
+          "coverage": 0.5,
+          "min": 1,
+          "mean": 1.0,
+          "max": 1
+        },
+        "s_e70a87": {
+          "total": 4,
+          "covered": 3,
+          "coverage": 0.75,
+          "min": 1,
+          "mean": 1.0,
+          "max": 1
+        },
+        "s_baa825": {
+          "total": 4,
+          "covered": 3,
+          "coverage": 0.75,
+          "min": 2,
+          "mean": 2.33,
+          "max": 3
+        },
+        "s_96d92b": {
+          "total": 10,
+          "covered": 6,
+          "coverage": 0.6,
+          "min": 1,
+          "mean": 1.17,
+          "max": 2
+        }
+      },
+      "pair_coverage": 0.6533333333333333,
+      "representative_usage": {
+        "min": 0,
+        "mean": 2.8,
+        "max": 7
+      },
+      "representative_cell": {
+        "total": 39,
+        "covered": 21,
+        "coverage": 0.5384615384615384
+      },
+      "room_cells": {
+        "total": 3,
+        "pool": 6,
+        "min_scenes": 7
+      },
+      "class_angle_deviation": 0.2,
+      "splits": {
+        "train": 7,
+        "val": 3,
+        "test": 3
+      },
+      "split_scenes": {
+        "train": 16,
+        "val": 7,
+        "test": 0
+      },
+      "split_missing": [],
+      "distance_mean": 2.88,
+      "leakage": 0,
+      "conditions": {
+        "held_out": true,
+        "train_rooms": 4,
+        "test_rooms": 2,
+        "train_sectors": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "test_sectors": [
+          8,
+          9
+        ]
+      }
+    }
+  },
+  "coverage": {
+    "scenes": 23,
+    "budget": 24,
+    "seed": 999999,
+    "classes": 4,
+    "representatives": 13,
+    "scenarios": {
+      "s_72abbe": {
+        "classes": [
+          "music"
+        ],
+        "requested": 3,
+        "scenes": 3,
+        "by_split": {
+          "train": 2,
+          "val": 1,
+          "test": 0
+        }
+      },
+      "s_3fd5f2": {
+        "classes": [
+          "voice"
+        ],
+        "requested": 3,
+        "scenes": 3,
+        "by_split": {
+          "train": 2,
+          "val": 1,
+          "test": 0
+        }
+      },
+      "s_e70a87": {
+        "classes": [
+          "tehnika"
+        ],
+        "requested": 3,
+        "scenes": 3,
+        "by_split": {
+          "train": 2,
+          "val": 1,
+          "test": 0
+        }
+      },
+      "s_baa825": {
+        "classes": [
+          "music",
+          "tehnika"
+        ],
+        "requested": 7,
+        "scenes": 7,
+        "by_split": {
+          "train": 5,
+          "val": 2,
+          "test": 0
+        }
+      },
+      "s_96d92b": {
+        "classes": [
+          "voice",
+          "tehnika"
+        ],
+        "requested": 7,
+        "scenes": 7,
+        "by_split": {
+          "train": 5,
+          "val": 2,
+          "test": 0
+        }
+      }
+    },
+    "pairs": {
+      "s_72abbe": {
+        "total": 3,
+        "covered": 2,
+        "coverage": 0.6666666666666666,
+        "min": 1,
+        "mean": 1.5,
+        "max": 2
+      },
+      "s_3fd5f2": {
+        "total": 6,
+        "covered": 3,
+        "coverage": 0.5,
+        "min": 1,
+        "mean": 1.0,
+        "max": 1
+      },
+      "s_e70a87": {
+        "total": 4,
+        "covered": 3,
+        "coverage": 0.75,
+        "min": 1,
+        "mean": 1.0,
+        "max": 1
+      },
+      "s_baa825": {
+        "total": 4,
+        "covered": 3,
+        "coverage": 0.75,
+        "min": 2,
+        "mean": 2.33,
+        "max": 3
+      },
+      "s_96d92b": {
+        "total": 10,
+        "covered": 6,
+        "coverage": 0.6,
+        "min": 1,
+        "mean": 1.17,
+        "max": 2
+      }
+    },
+    "pair_coverage": 0.6533333333333333,
+    "representative_usage": {
+      "min": 0,
+      "mean": 2.8,
+      "max": 7
+    },
+    "representative_cell": {
+      "total": 39,
+      "covered": 21,
+      "coverage": 0.5384615384615384
+    },
+    "room_cells": {
+      "total": 3,
+      "pool": 6,
+      "min_scenes": 7
+    },
+    "class_angle_deviation": 0.2,
+    "splits": {
+      "train": 7,
+      "val": 3,
+      "test": 3
+    },
+    "split_scenes": {
+      "train": 16,
+      "val": 7,
+      "test": 0
+    },
+    "split_missing": [],
+    "distance_mean": 2.88,
+    "leakage": 0,
+    "conditions": {
+      "held_out": true,
+      "train_rooms": 4,
+      "test_rooms": 2,
+      "train_sectors": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "test_sectors": [
+        8,
+        9
+      ]
+    }
+  },
+  "jobs": [
+    {
+      "id": "job_7b3ff3de",
+      "scene_id": "sc_0001",
+      "engine": "ism_custom",
+      "sr": 24000,
+      "status": "error",
+      "bytes": 0,
+      "ms": 0,
+      "log": [
+        "ism_custom отдаёт готовые RIR через rirs()"
+      ],
+      "files": {},
+      "error": "ism_custom отдаёт готовые RIR через rirs()"
+    },
+    {
+      "id": "job_1e34e75a",
+      "scene_id": "sc_0001",
+      "engine": "pyroomacoustics",
+      "sr": 24000,
+      "status": "done",
+      "bytes": 1152044,
+      "ms": 4702,
+      "log": [
+        "WAV: 4 канала, 24000 Гц"
+      ],
+      "files": {
+        "wav": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\exports\\renders\\sc_0001.wav",
+        "events": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\exports\\renders\\sc_0001.events.csv",
+        "manifest": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\exports\\renders\\sc_0001.manifest.json"
+      },
+      "duration": 6.0
+    },
+    {
+      "id": "job_c2872bee",
+      "scene_id": "sc_0001",
+      "engine": "builtin",
+      "sr": 24000,
+      "status": "done",
+      "bytes": 1152044,
+      "ms": 4826,
+      "log": [
+        "WAV: 4 канала, 24000 Гц"
+      ],
+      "files": {
+        "wav": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\exports\\renders\\sc_0001.wav",
+        "events": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\exports\\renders\\sc_0001.events.csv",
+        "manifest": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\exports\\renders\\sc_0001.manifest.json"
+      },
+      "duration": 6.0
+    },
+    {
+      "id": "job_f537cc16",
+      "scene_id": "sc_0001",
+      "engine": "builtin",
+      "sr": 24000,
+      "status": "done",
+      "bytes": 1152044,
+      "ms": 4708,
+      "log": [
+        "WAV: 4 канала, 24000 Гц"
+      ],
+      "files": {
+        "wav": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\exports\\renders\\sc_0001.wav",
+        "events": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\exports\\renders\\sc_0001.events.csv",
+        "manifest": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\exports\\renders\\sc_0001.manifest.json"
+      },
+      "duration": 6.0
+    },
+    {
+      "id": "job_9b878abc",
+      "scene_id": "sc_0002",
+      "engine": "builtin",
+      "sr": 24000,
+      "status": "done",
+      "bytes": 1152044,
+      "ms": 4785,
+      "log": [
+        "WAV: 4 канала, 24000 Гц"
+      ],
+      "files": {
+        "wav": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\exports\\renders\\sc_0002.wav",
+        "events": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\exports\\renders\\sc_0002.events.csv",
+        "manifest": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\exports\\renders\\sc_0002.manifest.json"
+      },
+      "duration": 6.0
+    },
+    {
+      "id": "job_870ab89a",
+      "scene_id": "sc_0001",
+      "engine": "ism_custom",
+      "sr": 24000,
+      "status": "error",
+      "bytes": 0,
+      "ms": 0,
+      "log": [
+        "ism_custom отдаёт готовые RIR через rirs()"
+      ],
+      "files": {},
+      "error": "ism_custom отдаёт готовые RIR через rirs()"
+    },
+    {
+      "id": "job_cf696886",
+      "scene_id": "sc_0002",
+      "engine": "ism_custom",
+      "sr": 24000,
+      "status": "error",
+      "bytes": 0,
+      "ms": 0,
+      "log": [
+        "ism_custom отдаёт готовые RIR через rirs()"
+      ],
+      "files": {},
+      "error": "ism_custom отдаёт готовые RIR через rirs()"
+    }
+  ]
+}

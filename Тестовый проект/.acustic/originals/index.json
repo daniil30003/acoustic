@@ -1,0 +1,47 @@
+{
+  "allo": {
+    "taken": "2026-12-13T17:41:34",
+    "source": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\assets\\allo.csv",
+    "file": "allo.csv"
+  },
+  "verify_gpurir": {
+    "taken": "2026-12-13T17:41:34",
+    "source": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\assets\\verify_gpurir.csv",
+    "file": "verify_gpurir.csv"
+  },
+  "destruction-in-the-heads": {
+    "taken": "2026-12-13T17:41:34",
+    "source": "C:\\Users\\danii\\OneDrive\\Рабочий стол\\ВятГУ\\Практика НИИ СВТ\\Тестовый проект\\assets\\destruction-in-the-heads.csv",
+    "file": "destruction-in-the-heads.csv"
+  },
+  "destruction-in-the-heads_2": {
+    "taken": "2026-12-13T17:41:34",
+    "source": "C:\\Users\\danii\\Downloads\\destruction-in-the-heads.csv",
+    "file": "destruction-in-the-heads_2.csv"
+  },
+  "s-0001": {
+    "taken": "2026-12-13T19:22:47",
+    "source": "C:\\Users\\danii\\Downloads\\Образцы\\Образцы\\S-0001.csv",
+    "file": "s-0001.csv"
+  },
+  "s-0002": {
+    "taken": "2026-12-13T19:22:47",
+    "source": "C:\\Users\\danii\\Downloads\\Образцы\\Образцы\\S-0002.csv",
+    "file": "s-0002.csv"
+  },
+  "s-0003": {
+    "taken": "2026-12-13T19:22:47",
+    "source": "C:\\Users\\danii\\Downloads\\Образцы\\Образцы\\S-0003.csv",
+    "file": "s-0003.csv"
+  },
+  "s-0004": {
+    "taken": "2026-12-13T19:22:47",
+    "source": "C:\\Users\\danii\\Downloads\\Образцы\\Образцы\\S-0004.csv",
+    "file": "s-0004.csv"
+  },
+  "s-0005": {
+    "taken": "2026-12-13T19:22:47",
+    "source": "C:\\Users\\danii\\Downloads\\Образцы\\Образцы\\S-0005.csv",
+    "file": "s-0005.csv"
+  }
+}
