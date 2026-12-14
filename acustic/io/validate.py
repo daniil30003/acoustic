@@ -263,21 +263,25 @@ def apply_recordings(project, rows):
 
 
 def apply_markings(project, rows):
-    aliases = {}
-    for r in project.representatives:
-        aliases[r.name.lower()] = r.id
-    added = 0
+    """Незнакомые метки становятся неразобранными и ждут сопоставления."""
+    from .sidecar import resolve_label_id
+    aliases = {r.name.lower(): r.id for r in project.representatives}
+    added = pending = 0
     for row in rows:
         rec_id = row.get("recording_id", "")
-        rep_id = row.get("representative_id", "")
         onset = _to_float(row.get("onset"))
         offset = _to_float(row.get("offset"))
         if not rec_id or onset is None or offset is None or offset <= onset:
             continue
-        if not rep_id:
-            continue
-        if project.find_representative(rep_id) is None:
-            rep_id = aliases.get(rep_id.lower(), rep_id)
+        raw = row.get("representative_id", "")
+        label = row.get("label", "") or raw
+        rep_id = ""
+        if raw and project.find_representative(raw) is not None:
+            rep_id = raw
+            label = label or project.find_representative(raw).name
+        else:
+            label = label or raw
+            rep_id = resolve_label_id(project, label) or aliases.get(str(label).lower(), "")
         source = row.get("source", "")
         if source not in MARKING_SOURCES:
             source = "import"
@@ -290,6 +294,9 @@ def apply_markings(project, rows):
             confidence=_to_float(row.get("confidence")) or 1.0,
             source=source,
             note=row.get("note", ""),
+            label=str(label),
         ))
         added += 1
-    return {"added": added}
+        if not rep_id:
+            pending += 1
+    return {"added": added, "pending": pending}

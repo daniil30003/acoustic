@@ -1,22 +1,45 @@
 # -*- coding: utf-8 -*-
-"""Рендер сцены: клипы берутся из записей по разметке представителя."""
+"""
+Рендер сцены через единый контракт движка: engine.ir(...) -> список IR по микрофонам.
+
+Никакого собственного метода изображений: вся физика живёт в движках.
+"""
 
 import csv
 import json
-from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 
-from ..audio.wavio import read_wav, WavReadError
-from .base import fft_convolve, tetrahedron_mics
-from .wavwrite import write_wav
+from ..audio.wavio import read_wav
 
-CROSSFADE_MS = 8.0
+MIC_OFFSETS = [
+    [1.0, 1.0, 1.0], [-1.0, -1.0, 1.0], [-1.0, 1.0, -1.0], [1.0, -1.0, -1.0],
+]
 
 
-class RenderError(Exception):
-    pass
+def renders_dir(controller):
+    path = Path(controller.folder) / "exports" / "renders"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def mic_positions(center, radius):
+    norm = np.sqrt(3.0)
+    return [[center[i] + off[i] * radius / norm for i in range(3)] for off in MIC_OFFSETS]
+
+
+def _convolve(signal, ir):
+    n = len(signal) + len(ir) - 1
+    size = 1
+    while size < n:
+        size *= 2
+    spec = np.fft.rfft(signal, size) * np.fft.rfft(ir, size)
+    return np.fft.irfft(spec, size)[:n]
+
+
+def _db(value):
+    return 10.0 ** (float(value) / 20.0)
 
 
 class SceneRenderer:
@@ -24,162 +47,78 @@ class SceneRenderer:
         self.controller = controller
         self.engine = engine
         self.cfg = dict(cfg)
-        self._audio_cache = {}
 
-    def _clip(self, recording_id, clip_onset, length):
-        if recording_id not in self._audio_cache:
-            rec = self.controller.project.find_recording(recording_id)
-            if rec is None:
-                raise RenderError("Запись не найдена: " + str(recording_id))
-            path = self.controller.resolve_recording_path(rec)
-            try:
-                self._audio_cache[recording_id] = read_wav(path)
-            except WavReadError as exc:
-                raise RenderError("Не удалось прочитать {}: {}".format(rec.file, exc))
-        audio = self._audio_cache[recording_id]
-        target_sr = int(self.cfg.get("sample_rate", audio.sample_rate))
-        data = audio.data
-        if target_sr != audio.sample_rate:
-            factor = target_sr / float(audio.sample_rate)
-            count = int(len(data) * factor)
-            index = np.clip((np.arange(count) / factor).astype(np.int64), 0, len(data) - 1)
-            data = data[index]
-        start = int(clip_onset * target_sr)
-        end = min(len(data), start + int(length * target_sr))
-        if end <= start:
-            return np.zeros(max(1, int(length * target_sr)), dtype=np.float32), target_sr
-        return np.ascontiguousarray(data[start:end], dtype=np.float32), target_sr
-
-    def render(self, scene, on_progress=None):
-        cfg = self.cfg
-        sr = int(cfg.get("sample_rate", 24000))
+    def render(self, scene):
+        sr = int(self.cfg.get("sample_rate", 16000))
+        params = dict(self.cfg.get("engine_params") or {})
+        radius = float(self.cfg.get("mic_radius", 0.05))
         duration = float(scene.get("duration", 6.0))
         total = int(duration * sr)
-        ir_len = int(float(cfg.get("ir_duration", 1.4)) * sr)
-        room = scene["room"]
-        dims = [float(v) for v in room["dims"]]
-        center = [dims[0] / 2.0, dims[1] / 2.0, dims[2] / 2.0]
-        mics = tetrahedron_mics(center, float(cfg.get("mic_radius", 0.05)))
-        segments = max(1, int(cfg.get("motion_segments", 3)))
-        fade = int(CROSSFADE_MS / 1000.0 * sr)
+        channels = [np.zeros(total, dtype=np.float64) for _ in MIC_OFFSETS]
 
-        channels = [np.zeros(total + ir_len, dtype=np.float32) for _ in mics]
-        sources = scene.get("sources", [])
-        params = dict(cfg.get("engine_params", {}))
-        params["seed"] = int(scene.get("seed", 7))
-        params["mic_radius"] = float(cfg.get("mic_radius", 0.05))
+        room = scene.get("room", {})
+        center = [room["dims"][0] / 2.0, room["dims"][1] / 2.0, room["dims"][2] / 2.0]
+        mics = mic_positions(center, radius)
 
-        for s_index, source in enumerate(sources):
-            onset = float(source["onset"])
-            length = max(0.02, float(source["offset"]) - onset)
-            clip, clip_sr = self._clip(source.get("recording_id", ""),
-                                       float(source.get("clip_onset", 0.0)), length)
-            if clip_sr != sr:
-                raise RenderError("Несовпадение частот клипа и сцены")
-            gain = 10.0 ** (float(source.get("gain_db", 0.0)) / 20.0)
-            path = source.get("path") or [source.get("position")]
+        for source in scene.get("sources", []):
+            rec = self.controller.project.find_recording(source.get("recording_id", ""))
+            if rec is None:
+                continue
+            audio = read_wav(self.controller.resolve_recording_path(rec))
+            a = int(float(source.get("clip_onset", source.get("onset", 0.0))) * audio.sample_rate)
+            length = int((float(source["offset"]) - float(source["onset"])) * sr)
+            clip = audio.data[a:a + int(length * audio.sample_rate / float(sr))]
+            if clip.size == 0:
+                continue
+            if audio.sample_rate != sr:
+                factor = sr / float(audio.sample_rate)
+                index = np.clip((np.arange(length) * factor).astype(int), 0, clip.size - 1)
+                clip = clip[index]
+            clip = clip * _db(float(source.get("gain_db", 0.0)))
 
-            per_segment = max(1, int(round(len(clip) / float(segments))))
-            for m_index, mic in enumerate(mics):
-                for k in range(segments):
-                    a = k * per_segment
-                    b = min(len(clip), (k + 1) * per_segment)
-                    if b <= a:
-                        continue
-                    t0 = k / float(segments)
-                    t1 = (k + 1) / float(segments)
-                    pos = _lerp_path(path, (t0 + t1) / 2.0)
-                    ir = self.engine.impulse_response(pos, mic, room, sr,
-                                                      float(cfg.get("ir_duration", 1.4)), params)
-                    piece = clip[a:b] * gain
-                    if fade > 0 and len(piece) > 2 * fade:
-                        window = np.ones(len(piece), dtype=np.float32)
-                        ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
-                        if k > 0:
-                            window[:fade] = ramp
-                        if k < segments - 1:
-                            window[-fade:] = ramp[::-1]
-                        piece = piece * window
-                    y = fft_convolve(piece, ir)
-                    start = int(onset * sr) + a
-                    take = min(len(y), channels[m_index].size - start)
-                    if take > 0:
-                        channels[m_index][start:start + take] += y[:take]
-            if on_progress:
-                on_progress(s_index + 1, len(sources))
+            call_params = dict(params)
+            call_params.setdefault("scene_duration", duration)
+            irs = self.engine.ir(room, source.get("path") or [source.get("position", center)],
+                                 mics, sr, call_params)
+            start = int(float(source["onset"]) * sr)
+            for ch, ir in zip(channels, irs):
+                wet = _convolve(clip, ir)
+                end = min(total, start + len(wet))
+                ch[start:end] += wet[: end - start]
 
-        noise_db = float(cfg.get("noise_db", -46.0))
-        noise_amp = 10.0 ** (noise_db / 20.0)
-        if noise_amp > 0:
-            rng = np.random.RandomState(int(scene.get("seed", 7)) & 0x7FFFFFFF)
-            raw = rng.standard_normal(total).astype(np.float32)
-            filtered = _lowpass(raw)
-            for m_index in range(len(channels)):
-                channels[m_index][:total] += filtered * noise_amp
-
-        overall = 10.0 ** (float(cfg.get("gain_db", -3.0)) / 20.0)
+        peak = max(float(np.max(np.abs(ch))) for ch in channels) or 1.0
+        gain = _db(float(self.cfg.get("gain_db", -3.0))) / max(1.0, peak)
+        noise_db = float(self.cfg.get("noise_db", -46.0))
+        rng = np.random.RandomState(int(scene.get("seed", 0)))
+        noise = rng.standard_normal(total) * _db(noise_db)
         out = []
         for ch in channels:
-            trimmed = ch[:total] * overall
-            peak = float(np.max(np.abs(trimmed))) if trimmed.size else 0.0
-            if peak > 0.98:
-                trimmed = trimmed * (0.98 / peak)
-            out.append(trimmed.astype(np.float32))
-        return {"channels": out, "sample_rate": sr, "duration": duration}
-
-
-def _lowpass(raw):
-    out = np.empty_like(raw)
-    state = 0.0
-    for i in range(raw.size):
-        state += (raw[i] - state) * 0.25
-        out[i] = state
-    return out
-
-
-def _lerp_path(path, t):
-    if not path:
-        return [1.0, 1.0, 1.0]
-    if len(path) == 1:
-        return list(path[0])
-    x = min(1.0, max(0.0, t)) * (len(path) - 1)
-    i = min(len(path) - 2, int(x))
-    f = x - i
-    return [path[i][k] + (path[i + 1][k] - path[i][k]) * f for k in range(3)]
+            mixed = ch * gain + noise * 0.5
+            out.append(np.clip(mixed, -1.0, 1.0).astype(np.float32))
+        return {"channels": out, "sample_rate": sr}
 
 
 def write_events_csv(path, scene):
-    with open(str(path), "w", encoding="utf-8-sig", newline="") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(["scene_id", "onset", "offset", "class_id", "representative_id",
-                         "recording_id", "azimuth", "elevation", "distance", "split"])
+    with open(str(path), "w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh, lineterminator="\n")
+        writer.writerow(["onset", "offset", "representative_id", "class_id",
+                         "azimuth", "elevation", "distance", "split"])
         for source in scene.get("sources", []):
             doa = source.get("doa", {})
-            writer.writerow([
-                scene.get("id", ""), source["onset"], source["offset"],
-                source["class_id"], source.get("representative_id", ""),
-                source.get("recording_id", ""),
-                doa.get("azimuth", ""), doa.get("elevation", ""), doa.get("distance", ""),
-                source.get("split", ""),
-            ])
-    return path
+            writer.writerow([source.get("onset", ""), source.get("offset", ""),
+                             source.get("representative_id", ""), source.get("class_id", ""),
+                             doa.get("azimuth", ""), doa.get("elevation", ""),
+                             doa.get("distance", ""), source.get("split", "")])
 
 
 def write_manifest(path, scene, cfg, engine_id, files, sample_rate):
     data = {
-        "created": datetime.now().isoformat(timespec="seconds"),
-        "scene": scene,
+        "scene_id": scene.get("id", ""),
         "engine": engine_id,
-        "config": cfg,
         "sample_rate": sample_rate,
-        "channels": 4,
-        "files": {k: str(v) for k, v in files.items()},
+        "config": cfg,
+        "room": scene.get("room", {}),
+        "sources": scene.get("sources", []),
+        "files": {key: str(value) for key, value in (files or {}).items()},
     }
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    return path
-
-
-def renders_dir(controller):
-    folder = controller.folder / "exports" / "renders"
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder
+    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")

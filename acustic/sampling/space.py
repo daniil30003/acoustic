@@ -1,15 +1,42 @@
 # -*- coding: utf-8 -*-
-"""
-Пространство комнат.
-
-Диапазоны габаритов и T60 нарезаются на бины, каждый бин комбинируется с типом
-движения — получается ячейка. Из ячеек строится пул конкретных комнат с
-репликами. Пул конечный, поэтому предподсчёт акустики можно амортизировать,
-а покрытие ячеек — измерить.
-"""
+"""Комнаты: размеры, отражение стен, эхо как производная."""
 
 import math
 from random import Random
+
+SABINE = 0.161
+
+
+def room_surface(dims):
+    x, y, z = dims
+    return 2.0 * (x * y + x * z + y * z)
+
+
+def room_volume(dims):
+    x, y, z = dims
+    return x * y * z
+
+
+def absorption_from_reflect(reflect):
+    return max(0.02, min(0.98, 1.0 - float(reflect)))
+
+
+def absorption_from_t60(dims, t60):
+    area = room_surface(dims)
+    if area <= 0 or t60 <= 0:
+        return 0.3
+    return max(0.02, min(0.98, SABINE * room_volume(dims) / (t60 * area)))
+
+
+def t60_from_absorption(dims, alpha):
+    area = room_surface(dims)
+    if area <= 0 or alpha <= 0:
+        return 0.0
+    return SABINE * room_volume(dims) / (area * alpha)
+
+
+def reflect_from_t60(t60, dims):
+    return 1.0 - absorption_from_t60(dims, t60)
 
 
 def room_cells(room):
@@ -20,63 +47,44 @@ def room_cells(room):
         for j in range(bins):
             for motion in motions:
                 cells.append({
-                    "id": "c{}{}{}".format(i, j, motion),
-                    "size_bin": i,
-                    "t60_bin": j,
-                    "motion": motion,
+                    "id": "cell_{}_{}_{}".format(i, j, motion),
+                    "i": i, "j": j, "motion": motion,
                 })
     return cells
 
 
-def _pick(rng, low, high, bin_index, bins):
-    low = float(low)
-    high = float(high)
-    if high <= low:
-        return low
-    width = (high - low) / float(bins)
-    return low + width * (bin_index + rng.random())
-
-
-def absorption_from_t60(dims, t60):
-    volume = dims[0] * dims[1] * dims[2]
-    surface = 2.0 * (dims[0] * dims[1] + dims[0] * dims[2] + dims[1] * dims[2])
-    if surface <= 0 or t60 <= 0:
-        return 0.2
-    value = 0.161 * volume / (surface * t60)
-    return min(0.85, max(0.02, value))
-
-
-def room_from_cell(cell, room, rng):
-    bins = max(1, int(room.bins))
-    dims = [
-        _pick(rng, room.x_min, room.x_max, cell["size_bin"], bins),
-        _pick(rng, room.y_min, room.y_max, cell["size_bin"], bins),
-        _pick(rng, room.z_min, room.z_max, cell["size_bin"], bins),
-    ]
-    t60 = _pick(rng, room.t60_min, room.t60_max, cell["t60_bin"], bins)
-    base = absorption_from_t60(dims, t60)
-    abs6 = [
-        base, base * 1.1, base, base * 0.9,
-        min(0.9, base * 1.6), min(0.9, base * 1.9),
-    ]
-    return {
-        "cell": cell["id"],
-        "motion": cell["motion"],
-        "dims": [round(v, 3) for v in dims],
-        "t60": round(t60, 3),
-        "absorption": round(base, 4),
-        "abs6": [round(v, 4) for v in abs6],
-    }
+def _lerp(a, b, t):
+    return a + (b - a) * t
 
 
 def room_pool(room, seed=0):
-    cells = room_cells(room)
-    replicates = max(1, int(room.replicates))
+    rng = Random(seed)
+    bins = max(1, int(room.bins))
     pool = []
-    for index, cell in enumerate(cells):
-        for rep in range(replicates):
-            rng = Random(int(seed) + 9001 + index * 37 + rep * 101)
-            entry = room_from_cell(cell, room, rng)
-            entry["id"] = "{}_{}".format(cell["id"], rep)
-            pool.append(entry)
+    legacy = not (getattr(room, "reflect_min", None) is not None)
+    for cell in room_cells(room):
+        for k in range(max(1, int(room.replicates))):
+            ti = (cell["i"] + 0.5) / bins
+            tj = (cell["j"] + 0.5) / bins
+            dims = [
+                round(_lerp(room.x_min, room.x_max, ti) + rng.uniform(-0.15, 0.15), 2),
+                round(_lerp(room.y_min, room.y_max, tj) + rng.uniform(-0.15, 0.15), 2),
+                round(_lerp(room.z_min, room.z_max, rng.random()) + rng.uniform(-0.05, 0.05), 2),
+            ]
+            dims = [max(2.2, v) for v in dims]
+            if legacy:
+                alpha = absorption_from_t60(dims, rng.uniform(room.t60_min, room.t60_max))
+                reflect = 1.0 - alpha
+            else:
+                reflect = rng.uniform(room.reflect_min, room.reflect_max)
+                alpha = absorption_from_reflect(reflect)
+            pool.append({
+                "id": "{}_r{}".format(cell["id"], k),
+                "cell": cell["id"],
+                "motion": cell["motion"],
+                "dims": dims,
+                "reflect": round(reflect, 3),
+                "t60": round(t60_from_absorption(dims, alpha), 3),
+                "abs6": [round(alpha, 4)] * 6,
+            })
     return pool

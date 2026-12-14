@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-Воспроизведение с цепочкой бэкендов.
+Воспроизведение с цепочкой бэкендов и честным концом.
 
-Порядок выбора: QtMultimedia, затем sounddevice, затем системный плеер
-(winsound на Windows, paplay/aplay/ffplay/afplay на Linux и macOS).
-Если не поднялся ни один — плеер честно сообщает причину, интерфейс остаётся рабочим.
+QtMultimedia -> sounddevice -> системный плеер.
+Громкость и мьют применяются в реальном времени; системный бэкенд при мьюте
+останавливает звук, потому что управлять громкостью чужого плеера нельзя.
 """
 
 import os
@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import wave
 from pathlib import Path
 
 import numpy as np
@@ -24,8 +25,10 @@ _QT_ERROR = ""
 try:
     if BACKEND == "PySide6":
         from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
-    else:
+    elif BACKEND == "PySide2":
         from PySide2.QtMultimedia import QMediaPlayer, QMediaContent
+    else:
+        from PyQt5.QtMultimedia import QMediaPlayer, QMediaContent
     _HAVE_QT = True
 except Exception as exc:
     _QT_ERROR = str(exc)
@@ -59,8 +62,19 @@ def probe_backends():
     return [
         ("QtMultimedia", _HAVE_QT, _QT_ERROR),
         ("sounddevice", _HAVE_SD, _SD_ERROR),
-        ("system", bool(_system_command()), "" if _system_command() else "нет winsound/aplay/paplay/afplay"),
+        ("system", bool(_system_command()), "" if _system_command() else "нет системного плеера"),
     ]
+
+
+def file_duration(path):
+    try:
+        with wave.open(str(path), "rb") as wf:
+            rate = wf.getframerate()
+            if rate > 0:
+                return wf.getnframes() / float(rate)
+    except Exception:
+        pass
+    return None
 
 
 def _enum_value(cls, group, name):
@@ -103,7 +117,7 @@ class AudioPlayer(QtCore.QObject):
         self._timer.timeout.connect(self._tick)
         self._init_backend()
 
-    # ---------- выбор бэкенда ----------
+    # ---------- бэкенд ----------
 
     def _init_backend(self):
         if _HAVE_QT:
@@ -114,7 +128,11 @@ class AudioPlayer(QtCore.QObject):
                     self._qt_player.setAudioOutput(self._qt_out)
                 self._qt_loaded = _enum_value(QMediaPlayer, "MediaStatus", "LoadedMedia")
                 self._qt_buffered = _enum_value(QMediaPlayer, "MediaStatus", "BufferedMedia")
+                self._qt_end = _enum_value(QMediaPlayer, "MediaStatus", "EndOfMedia")
+                self._qt_stopped = _enum_value(QMediaPlayer, "PlaybackState", "StoppedState")
                 self._qt_player.mediaStatusChanged.connect(self._on_qt_status)
+                if hasattr(self._qt_player, "playbackStateChanged"):
+                    self._qt_player.playbackStateChanged.connect(self._on_qt_state)
                 if hasattr(self._qt_player, "errorOccurred"):
                     self._qt_player.errorOccurred.connect(self._on_qt_error)
                 elif hasattr(self._qt_player, "error"):
@@ -150,7 +168,11 @@ class AudioPlayer(QtCore.QObject):
     def error_text(self):
         return self._reason
 
-    # ---------- громкость ----------
+    @property
+    def playing(self):
+        return self._playing
+
+    # ---------- громкость и мьют ----------
 
     def volume(self):
         return self._volume
@@ -165,6 +187,8 @@ class AudioPlayer(QtCore.QObject):
     def set_muted(self, muted):
         self._muted = bool(muted)
         self._apply_volume()
+        if self._muted and self._backend == "system" and self._playing:
+            self.stop()
 
     def _apply_volume(self):
         if self._backend == "qt" and self._qt_player is not None:
@@ -179,10 +203,6 @@ class AudioPlayer(QtCore.QObject):
 
     # ---------- воспроизведение ----------
 
-    @property
-    def playing(self):
-        return self._playing
-
     def play(self, path, start=0.0, end=None, loop=False):
         if self._backend is None:
             self.errorOccurred.emit("Звук недоступен: " + (self._reason or "нет бэкенда"))
@@ -193,24 +213,33 @@ class AudioPlayer(QtCore.QObject):
             return False
 
         self.stop()
+        total = file_duration(path)
         self._path = path
         self._start = max(0.0, float(start))
-        self._end = float(end) if end is not None else None
+        if total:
+            self._start = min(self._start, max(0.0, total - 0.02))
+        wanted = float(end) if end is not None else total
+        if wanted is not None and total:
+            wanted = min(wanted, total)
+        self._end = wanted
         self._loop = bool(loop)
 
-        ok = False
+        if self._end is not None and self._end - self._start < 0.02:
+            return False
+
         if self._backend == "qt":
             ok = self._qt_play(path)
         elif self._backend == "sounddevice":
             ok = self._sd_play(path)
         else:
             ok = self._system_play(path)
-
         if not ok:
             return False
+
         self._playing = True
         self._timer.start()
         self.playingChanged.emit(True)
+        self.positionChanged.emit(self._start)
         return True
 
     def stop(self):
@@ -231,22 +260,24 @@ class AudioPlayer(QtCore.QObject):
         if self._backend == "system":
             self._system_stop()
         self._playing = False
-        self._end = None
-        self._loop = False
         if was:
             self.playingChanged.emit(False)
 
     def position(self):
         if self._backend == "qt" and self._qt_player is not None:
             try:
-                return self._qt_player.position() / 1000.0
+                value = self._qt_player.position() / 1000.0
             except Exception:
-                return 0.0
-        if self._backend == "sounddevice":
-            return self._start + self._sd_index[0] / float(max(1, self._sd_sr))
-        if self._backend == "system":
-            return self._start + self._clock.elapsed() / 1000.0
-        return 0.0
+                value = self._start
+        elif self._backend == "sounddevice":
+            value = self._start + self._sd_index[0] / float(max(1, self._sd_sr))
+        elif self._backend == "system":
+            value = self._start + self._clock.elapsed() / 1000.0
+        else:
+            value = 0.0
+        if self._end is not None:
+            value = min(value, self._end)
+        return max(0.0, value)
 
     # ---------- бэкенды ----------
 
@@ -267,14 +298,24 @@ class AudioPlayer(QtCore.QObject):
         return True
 
     def _on_qt_status(self, status):
-        if self._qt_pending is None:
-            return
-        if status == self._qt_loaded or status == self._qt_buffered:
+        if self._qt_pending is not None and (status == self._qt_loaded or status == self._qt_buffered):
             try:
                 self._qt_player.setPosition(self._qt_pending)
             except Exception:
                 pass
             self._qt_pending = None
+        if status == self._qt_end and self._playing:
+            if self._loop:
+                self._restart()
+            else:
+                self.stop()
+
+    def _on_qt_state(self, state):
+        if self._playing and state == self._qt_stopped and self._qt_pending is None:
+            if self._loop:
+                self._restart()
+            else:
+                self.stop()
 
     def _on_qt_error(self, *args):
         text = ""
@@ -298,12 +339,12 @@ class AudioPlayer(QtCore.QObject):
         self._sd_data = np.ascontiguousarray(audio.data[a:b], dtype=np.float32)
         self._sd_index = [0]
         self._sd_sr = sr
-        vol = 0.0 if self._muted else self._volume
 
         def callback(outdata, frames, time_info, status):
             idx = self._sd_index[0]
             chunk = self._sd_data[idx:idx + frames]
             n = len(chunk)
+            vol = 0.0 if self._muted else self._volume
             outdata[:n, 0] = chunk * vol
             if n < frames:
                 outdata[n:, 0] = 0.0
@@ -372,12 +413,29 @@ class AudioPlayer(QtCore.QObject):
 
     # ---------- тик ----------
 
+    def _restart(self):
+        path, start, end = self._path, self._start, self._end
+        self.play(path, start=start, end=end, loop=True)
+
     def _tick(self):
         pos = self.position()
         self.positionChanged.emit(pos)
-        if self._end is not None and pos >= self._end - 0.015:
+        if self._backend == "sounddevice" and self._sd_data is not None:
+            if self._sd_index[0] >= len(self._sd_data):
+                if self._loop:
+                    self._restart()
+                else:
+                    self.stop()
+                return
+        if self._backend == "system" and self._proc is not None:
+            if self._proc.poll() is not None:
+                if self._loop:
+                    self._restart()
+                else:
+                    self.stop()
+                return
+        if self._end is not None and pos >= self._end - 0.012:
             if self._loop:
-                path, start, end = self._path, self._start, self._end
-                self.play(path, start=start, end=end, loop=True)
+                self._restart()
             else:
                 self.stop()

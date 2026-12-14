@@ -1,36 +1,37 @@
 # -*- coding: utf-8 -*-
-"""Реестр движков синтеза."""
+"""Реестр движков: только pyroom, gpurir, custom."""
 
-from .builtin import BuiltinIsmEngine
-from .ism_adapter import IsmCustomEngine
-from .pra_adapter import PyRoomEngine
-from .gpu_stubs import GpuRirStub, IsmCupyStub
+from . import engines as _engines_mod
 
-_ENGINES = None
+_CACHE = None
 
 
-def _build():
-    return [BuiltinIsmEngine(), IsmCustomEngine(), PyRoomEngine(), GpuRirStub(), IsmCupyStub()]
+def engines_list():
+    global _CACHE
+    if _CACHE is None:
+        _CACHE = _engines_mod.make_engines()
+    return _CACHE
 
 
 def engines():
-    global _ENGINES
-    if _ENGINES is None:
-        _ENGINES = _build()
-    return _ENGINES
+    return engines_list()
 
 
 def get(engine_id):
-    for engine in engines():
+    for engine in engines_list():
         if engine.id == engine_id:
             return engine
     return None
 
 
-def available_ids():
-    return [e.id for e in engines() if e.available()]
+def first_available():
+    for engine in engines_list():
+        if engine.available():
+            return engine
+    return None
 
 
-def default_id():
-    ids = available_ids()
-    return ids[0] if ids else "builtin"
+def reload():
+    global _CACHE
+    _CACHE = None
+    return engines_list()

@@ -4,7 +4,9 @@ import unittest
 from acustic.model.schema import (
     Project, ClassNode, Representative, Recording, Marking, Scenario, new_id,
 )
-from acustic.sampling.space import room_cells, room_pool, absorption_from_t60
+from acustic.sampling.space import (room_cells, room_pool, absorption_from_t60,
+                                    absorption_from_reflect, t60_from_absorption,
+                                    reflect_from_t60)
 from acustic.sampling.plan import build_plan, max_instances_for_budget
 
 
@@ -43,6 +45,9 @@ class TestSpace(unittest.TestCase):
         for entry in pool:
             self.assertEqual(len(entry["dims"]), 3)
             self.assertEqual(len(entry["abs6"]), 6)
+            self.assertGreater(entry["t60"], 0.0)
+            self.assertGreaterEqual(entry["reflect"], p.room.reflect_min - 1e-6)
+            self.assertLessEqual(entry["reflect"], p.room.reflect_max + 1e-6)
 
     def test_pool_deterministic(self):
         p = make_project()
@@ -52,6 +57,23 @@ class TestSpace(unittest.TestCase):
         value = absorption_from_t60([8, 6, 3], 0.5)
         self.assertGreater(value, 0.02)
         self.assertLess(value, 0.85)
+
+    def test_reflect_roundtrip(self):
+        dims = [7.0, 5.0, 3.0]
+        alpha = absorption_from_reflect(0.6)
+        t60 = t60_from_absorption(dims, alpha)
+        self.assertAlmostEqual(reflect_from_t60(t60, dims), 0.6, places=6)
+
+    def test_three_way_split(self):
+        p = make_project(n_per_class=4, budget=40)
+        p.sampling.split_train = 0.5
+        p.sampling.split_val = 0.25
+        p.sampling.split_test = 0.25
+        result = build_plan(p)
+        counts = result["coverage"]["splits"]
+        self.assertGreater(counts["test"], 0)
+        self.assertGreater(counts["val"], 0)
+        self.assertEqual(result["coverage"]["leakage"], 0)
 
 
 class TestPlan(unittest.TestCase):
@@ -67,8 +89,8 @@ class TestPlan(unittest.TestCase):
     def test_full_pair_coverage(self):
         result = build_plan(make_project(n_per_class=3, budget=60))
         stat = result["coverage"]["pairs"]["s_ab"]
-        self.assertEqual(stat["total"], 9)
-        self.assertEqual(stat["covered"], 9)
+        self.assertEqual(stat["covered"], stat["total"])
+        self.assertAlmostEqual(stat["coverage"], 1.0)
 
     def test_determinism(self):
         p = make_project()

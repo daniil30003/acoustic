@@ -7,8 +7,8 @@ from pathlib import Path
 
 from . import json_store
 from .schema import (Project, demo_project, ClassNode, Representative, Recording,
-                     Marking, new_id, MARKING_SOURCES)
-from ..io import csvio, validate
+                     Marking, Collection, new_id, MARKING_SOURCES)
+from ..io import csvio, validate, sidecar, originals
 from ..audio.wavinfo import read_wav_info
 
 UNDO_LIMIT = 60
@@ -56,6 +56,8 @@ class ProjectController:
             "recordings": self.project.to_dict()["recordings"],
             "markings": self.project.to_dict()["markings"],
             "scenarios": self.project.to_dict()["scenarios"],
+            "collections": self.project.to_dict()["collections"],
+            "aliases": dict(self.project.to_dict()["aliases"]),
         }
 
     def _push(self, label):
@@ -86,6 +88,8 @@ class ProjectController:
         self.project.recordings = [Recording(**r) for r in snap["recordings"]]
         self.project.markings = [Marking(**m) for m in snap["markings"]]
         self.project.scenarios = [Scenario_restore(s) for s in snap["scenarios"]]
+        self.project.collections = [Collection(**c) for c in snap.get("collections", [])]
+        self.project.aliases = dict(snap.get("aliases", {}))
 
     def undo(self):
         if not self._undo:
@@ -118,6 +122,7 @@ class ProjectController:
         self.project = proj
         self.folder = folder
         self.clear_history()
+        self.ensure_collections()
         self.save()
         return proj
 
@@ -127,6 +132,7 @@ class ProjectController:
         self.folder = folder
         self.last_saved = self.project.modified
         self.clear_history()
+        self.ensure_collections()
         return self.project
 
     def save(self):
@@ -145,12 +151,21 @@ class ProjectController:
 
     # ---------- пути ----------
 
+    def collection_root(self, collection):
+        root = Path(collection.root or ".")
+        return root if root.is_absolute() else (self.folder / root)
+
     def resolve_recording_path(self, recording):
         self._require_open()
         path = Path(recording.file)
-        if not path.is_absolute():
-            path = self.folder / path
-        return path
+        if path.is_absolute():
+            return path
+        collection = self.project.find_collection(getattr(recording, "collection_id", ""))
+        if collection is not None:
+            candidate = self.collection_root(collection) / path
+            if candidate.exists():
+                return candidate
+        return self.folder / path
 
     def recording_signature(self, recording):
         path = self.resolve_recording_path(recording)
@@ -238,22 +253,19 @@ class ProjectController:
     # ---------- представители ----------
 
     def _slug(self, text, existing):
-        base = re.sub(r"[^a-zA-Z0-9_\-]+", "_", text).strip("_").lower() or "rep"
-        candidate, index = base, 2
-        while candidate in existing:
-            candidate = "{}_{}".format(base, index)
-            index += 1
-        return candidate
+        from .naming import slugify
+        return slugify(text, existing, fallback="rep")
 
     def add_representative(self, name, class_id, weight=1.0, gain_db=0.0, license="", note=""):
         self._require_open()
         name = name.strip()
         if not name:
             raise ValueError("Название представителя не может быть пустым")
-        self.ensure_class(class_id or "unassigned")
+        if class_id:
+            self.ensure_class(class_id)
         self._push("Добавление представителя")
         existing = {r.id for r in self.project.representatives}
-        rep = Representative(self._slug(name, existing), name, class_id or "unassigned",
+        rep = Representative(self._slug(name, existing), name, class_id or "",
                              float(weight), float(gain_db), license, note)
         self.project.representatives.append(rep)
         self.touch()
@@ -268,8 +280,10 @@ class ProjectController:
         if "name" in fields and fields["name"].strip():
             rep.name = fields["name"].strip()
         if "class_id" in fields:
-            self.ensure_class(fields["class_id"] or "unassigned")
-            rep.class_id = fields["class_id"] or "unassigned"
+            target_class = fields["class_id"] or ""
+            if target_class:
+                self.ensure_class(target_class)
+            rep.class_id = target_class
         if "weight" in fields:
             rep.weight = max(0.0, float(fields["weight"]))
         if "gain_db" in fields:
@@ -293,41 +307,183 @@ class ProjectController:
         self.touch()
         return before - len(self.project.representatives)
 
+    # ---------- наборы ----------
+
+    def ensure_collections(self):
+        """Набор по умолчанию + привязка записей, оставшихся без набора."""
+        if not self.is_open:
+            return
+        changed = False
+        if not self.project.collections:
+            self.project.collections.append(Collection("main", "Проект", "."))
+            changed = True
+        default_id = self.project.collections[0].id
+        for rec in self.project.recordings:
+            if not rec.collection_id or self.project.find_collection(rec.collection_id) is None:
+                rec.collection_id = default_id
+                changed = True
+        if changed:
+            self.save()
+
+    def default_collection(self):
+        self.ensure_collections()
+        return self.project.collections[0]
+
+    def collection_for_folder(self, folder):
+        self._require_open()
+        folder = Path(folder)
+        try:
+            target = folder.resolve()
+        except OSError:
+            target = folder
+        for collection in self.project.collections:
+            try:
+                if self.collection_root(collection).resolve() == target:
+                    return collection
+            except OSError:
+                continue
+        return self.add_collection(folder.name or "Набор", folder)
+
+    def add_collection(self, name, root, recursive=True):
+        self._require_open()
+        root = Path(root)
+        try:
+            inside = root.resolve().is_relative_to(self.folder.resolve())
+        except (AttributeError, OSError, ValueError):
+            inside = str(root).startswith(str(self.folder))
+        stored = str(root)
+        if inside:
+            try:
+                stored = str(root.resolve().relative_to(self.folder.resolve())) or "."
+            except (ValueError, OSError):
+                stored = str(root)
+        self._push("Добавление набора")
+        existing = {c.id for c in self.project.collections}
+        collection = Collection(self._slug(name, existing), name.strip() or "Набор",
+                                stored, bool(recursive))
+        self.project.collections.append(collection)
+        self.touch()
+        return collection
+
+    def relink_collection(self, collection_id, new_root):
+        self._require_open()
+        collection = self.project.find_collection(collection_id)
+        if collection is None:
+            raise ValueError("Набор не найден")
+        self._push("Перепривязка набора")
+        collection.root = str(new_root)
+        self.touch(clear_plan=False)
+        missing = 0
+        for rec in self.project.recordings:
+            if rec.collection_id == collection_id:
+                if not self.resolve_recording_path(rec).is_file():
+                    missing += 1
+        return {"missing": missing}
+
+    def rename_collection(self, collection_id, name):
+        self._require_open()
+        collection = self.project.find_collection(collection_id)
+        if collection is None:
+            raise ValueError("Набор не найден")
+        name = str(name).strip()
+        if not name:
+            raise ValueError("Название не может быть пустым")
+        self._push("Переименование набора")
+        collection.name = name
+        self.touch(clear_plan=False)
+        return collection
+
+    def remove_collection(self, collection_id, with_recordings=False):
+        self._require_open()
+        collection = self.project.find_collection(collection_id)
+        if collection is None:
+            return 0
+        self._push("Удаление набора")
+        ids = [r.id for r in self.project.recordings if r.collection_id == collection_id]
+        if with_recordings:
+            self.project.recordings = [r for r in self.project.recordings if r.id not in set(ids)]
+            self.project.markings = [m for m in self.project.markings
+                                     if m.recording_id not in set(ids)]
+        else:
+            default_id = self.default_collection().id
+            for rec in self.project.recordings:
+                if rec.collection_id == collection_id:
+                    rec.collection_id = default_id
+        self.project.collections = [c for c in self.project.collections
+                                    if c.id != collection_id]
+        self.touch()
+        return len(ids)
+
+    def recordings_of_collection(self, collection_id):
+        if not self.is_open:
+            return []
+        if not collection_id:
+            return list(self.project.recordings)
+        return [r for r in self.project.recordings if r.collection_id == collection_id]
+
     # ---------- записи ----------
 
-    def add_recording_from_file(self, source, copy=True):
+    def add_recording_from_file(self, source, copy=True, collection_id=None):
+        """copy=True — кладём в assets проекта, copy=False — ссылка на исходный файл."""
         self._require_open()
         source = Path(source)
         if not source.is_file():
             raise FileNotFoundError("Файл не найден: " + str(source))
-        self._push("Добавление записи")
-        assets = self.folder / "assets"
-        assets.mkdir(parents=True, exist_ok=True)
-        target = assets / source.name
-        if target.exists():
+        try:
+            resolved = str(source.resolve())
+        except OSError:
+            resolved = str(source)
+        for existing_rec in self.project.recordings:
             try:
-                same = target.resolve() == source.resolve()
+                if str(self.resolve_recording_path(existing_rec).resolve()) == resolved:
+                    return None
             except OSError:
-                same = False
-            if not same:
-                index = 2
-                while target.exists():
-                    target = assets / "{}_{}{}".format(source.stem, index, source.suffix)
-                    index += 1
+                continue
+
         if copy:
+            assets = self.folder / "assets"
+            assets.mkdir(parents=True, exist_ok=True)
+            target = assets / source.name
+            if target.exists():
+                try:
+                    same = target.resolve() == source.resolve()
+                except OSError:
+                    same = False
+                if not same:
+                    index = 2
+                    while target.exists():
+                        target = assets / "{}_{}{}".format(source.stem, index, source.suffix)
+                        index += 1
             try:
                 same = target.resolve() == source.resolve()
             except OSError:
                 same = False
             if not same:
                 shutil.copy2(source, target)
-        info = read_wav_info(target)
+            stored = "assets/" + target.name
+            probe = target
+        else:
+            collection = (self.project.find_collection(collection_id) if collection_id
+                          else self.collection_for_folder(source.parent))
+            collection_id = collection.id
+            root = self.collection_root(collection)
+            try:
+                stored = str(source.resolve().relative_to(root.resolve()))
+            except (ValueError, OSError):
+                stored = resolved
+            probe = source
+
+        self._push("Добавление записи")
+        info = read_wav_info(probe)
         note = source.name
         if info["error"]:
             note += " | не удалось прочитать WAV: " + info["error"]
         existing = {r.id for r in self.project.recordings}
-        rec = Recording(self._slug(source.stem, existing), "assets/" + target.name,
-                        info["duration_s"], info["sample_rate"] or 44100, "", note)
+        if not collection_id:
+            collection_id = self.default_collection().id
+        rec = Recording(self._slug(source.stem, existing), stored,
+                        info["duration_s"], info["sample_rate"] or 44100, "", note,
+                        collection_id)
         self.project.recordings.append(rec)
         self.touch()
         return rec
@@ -361,7 +517,7 @@ class ProjectController:
         return round(onset, 4), round(offset, 4)
 
     def add_marking(self, recording_id, representative_id, onset, offset,
-                    confidence=1.0, source="manual", note=""):
+                    confidence=1.0, source="manual", note="", merge=True):
         self._require_open()
         rec = self.project.find_recording(recording_id)
         if rec is None:
@@ -374,6 +530,8 @@ class ProjectController:
         mark = Marking(new_id("mk"), recording_id, representative_id, onset, offset,
                        float(confidence), source if source in MARKING_SOURCES else "manual", note)
         self.project.markings.append(mark)
+        if merge:
+            self._merge_overlaps(recording_id, representative_id, mark.id)
         self.touch()
         return mark
 
@@ -397,8 +555,11 @@ class ProjectController:
             self.project.markings.append(
                 Marking(new_id("mk"), recording_id, representative_id, a, b,
                         float(confidence), source, note))
+        self._merge_overlaps(recording_id, representative_id)
         self.touch()
-        return len(prepared)
+        return len([m for m in self.project.markings
+                    if m.recording_id == recording_id
+                    and m.representative_id == representative_id])
 
     def replace_markings(self, recording_id, representative_id, intervals,
                          confidence=0.75, source="auto", note="auto"):
@@ -421,10 +582,13 @@ class ProjectController:
             self.project.markings.append(
                 Marking(new_id("mk"), recording_id, representative_id, a, b,
                         float(confidence), source, note))
+        self._merge_overlaps(recording_id, representative_id)
         self.touch()
-        return len(prepared)
+        return len([m for m in self.project.markings
+                    if m.recording_id == recording_id
+                    and m.representative_id == representative_id])
 
-    def update_marking(self, marking_id, **fields):
+    def update_marking(self, marking_id, merge=True, **fields):
         self._require_open()
         mark = self.project.find_marking(marking_id)
         if mark is None:
@@ -436,6 +600,7 @@ class ProjectController:
         self._push("Изменение разметки")
         mark.onset = onset
         mark.offset = offset
+        previous_rep = mark.representative_id
         if "representative_id" in fields:
             if self.project.find_representative(fields["representative_id"]) is None:
                 raise ValueError("Представитель не найден")
@@ -446,8 +611,64 @@ class ProjectController:
             mark.note = str(fields["note"])
         if "source" in fields and fields["source"] in MARKING_SOURCES:
             mark.source = fields["source"]
+        if merge:
+            self._merge_overlaps(mark.recording_id, mark.representative_id, mark.id)
+            if previous_rep != mark.representative_id:
+                self._merge_overlaps(mark.recording_id, previous_rep)
         self.touch()
         return mark
+
+    def _merge_overlaps(self, recording_id, representative_id, keep_id=None, tolerance=0.001):
+        """Внутри одного источника пересекающиеся и соприкасающиеся отметки срастаются."""
+        items = [m for m in self.project.markings
+                 if m.recording_id == recording_id and m.representative_id == representative_id]
+        if len(items) < 2:
+            return 0
+        items.sort(key=lambda m: (m.onset, m.offset))
+        clusters = []
+        for mark in items:
+            if clusters and mark.onset <= clusters[-1]["end"] + tolerance:
+                clusters[-1]["items"].append(mark)
+                clusters[-1]["end"] = max(clusters[-1]["end"], mark.offset)
+            else:
+                clusters.append({"items": [mark], "end": mark.offset})
+        removed = set()
+        for cluster in clusters:
+            group = cluster["items"]
+            if len(group) < 2:
+                continue
+            keeper = next((m for m in group if m.id == keep_id), group[0])
+            keeper.onset = round(min(m.onset for m in group), 4)
+            keeper.offset = round(max(m.offset for m in group), 4)
+            keeper.confidence = round(min(m.confidence for m in group), 3)
+            if any(m.source == "manual" for m in group):
+                keeper.source = "manual"
+            for mark in group:
+                if mark.id != keeper.id:
+                    removed.add(mark.id)
+        if removed:
+            self.project.markings = [m for m in self.project.markings if m.id not in removed]
+        return len(removed)
+
+    def settle_markings(self, recording_id, representative_id=None):
+        """Склейка отложенных пересечений: вызывается, когда фокус ушёл с фрагмента."""
+        self._require_open()
+        before = self._snapshot()
+        if representative_id:
+            targets = [representative_id]
+        else:
+            targets = sorted({m.representative_id for m in self.project.markings
+                              if m.recording_id == recording_id})
+        removed = 0
+        for rep_id in targets:
+            removed += self._merge_overlaps(recording_id, rep_id)
+        if removed:
+            self._undo.append(("Склейка фрагментов", before))
+            if len(self._undo) > UNDO_LIMIT:
+                self._undo.pop(0)
+            self._redo = []
+            self.touch()
+        return removed
 
     def delete_markings(self, marking_ids):
         self._require_open()
@@ -468,6 +689,93 @@ class ProjectController:
                                  if m.recording_id != recording_id]
         self.touch()
         return before - len(self.project.markings)
+
+    # ---------- метки и исходная разметка ----------
+
+    def pending_labels(self):
+        counts = {}
+        for mark in self.project.markings if self.is_open else []:
+            if mark.representative_id:
+                continue
+            key = mark.label or "(без метки)"
+            counts[key] = counts.get(key, 0) + 1
+        result = []
+        for label in sorted(counts):
+            suggested = ""
+            for cls in self.project.classes:
+                if cls.name.strip().lower() == label.strip().lower():
+                    suggested = cls.id
+                    break
+            result.append({"label": label, "count": counts[label],
+                           "suggested_class": suggested})
+        return result
+
+    def resolve_label(self, label, rep_name=None, class_id="", new_class_name="",
+                      remember=True):
+        """Назначает представителя всем неразобранным отметкам с этой меткой."""
+        self._require_open()
+        key = sidecar.normalize(label)
+        targets = [m for m in self.project.markings
+                   if not m.representative_id and sidecar.normalize(m.label) == key]
+        if not targets:
+            return None
+        self._push("Назначение представителя")
+        if new_class_name:
+            class_id = self._slug(new_class_name, {c.id for c in self.project.classes})
+            self.ensure_class(class_id, new_class_name)
+        name = (rep_name or label).strip()
+        rep = None
+        for candidate in self.project.representatives:
+            if candidate.name.strip().lower() == name.lower() and candidate.class_id == (class_id or ""):
+                rep = candidate
+                break
+        if rep is None:
+            existing = {r.id for r in self.project.representatives}
+            rep = Representative(self._slug(name, existing), name, class_id or "")
+            self.project.representatives.append(rep)
+        for mark in targets:
+            mark.representative_id = rep.id
+            mark.label = mark.label or label
+        if remember:
+            self.project.aliases[key] = rep.id
+        self.touch()
+        return rep
+
+    def revert_to_original(self, recording_id):
+        self._require_open()
+        rec = self.project.find_recording(recording_id)
+        if rec is None:
+            raise ValueError("Запись не найдена")
+        text = originals.original_text(self, rec)
+        if text is None:
+            raise ValueError("Исходная разметка для этой записи не сохранялась")
+        rows = sidecar.parse_rows(text)
+        self._push("Возврат исходной разметки")
+        self.project.markings = [m for m in self.project.markings
+                                 if m.recording_id != recording_id]
+        stats = sidecar.import_rows(self, rec, rows, source="import")
+        self.touch()
+        return stats
+
+    def reread_sidecar(self, recording_id):
+        self._require_open()
+        rec = self.project.find_recording(recording_id)
+        if rec is None:
+            raise ValueError("Запись не найдена")
+        path = sidecar.sidecar_path(self, rec)
+        if not path.is_file():
+            raise ValueError("Рядом с записью нет CSV")
+        rows = sidecar.parse_rows(path.read_text(encoding="utf-8-sig", errors="replace"))
+        self._push("Перечтение CSV")
+        self.project.markings = [m for m in self.project.markings
+                                 if m.recording_id != recording_id]
+        stats = sidecar.import_rows(self, rec, rows, source="import")
+        self.touch()
+        return stats
+
+    def has_original(self, recording_id):
+        rec = self.project.find_recording(recording_id) if self.is_open else None
+        return originals.has_original(self, rec) if rec is not None else False
 
     # ---------- CSV ----------
 

@@ -42,6 +42,17 @@ class Representative:
 
 
 @dataclass
+class Collection:
+    """Набор: папка со своим комплектом WAV + CSV."""
+    id: str
+    name: str
+    root: str = "."
+    recursive: bool = True
+    enabled: bool = True
+    note: str = ""
+
+
+@dataclass
 class Recording:
     id: str
     file: str
@@ -49,6 +60,7 @@ class Recording:
     sample_rate: int = 44100
     license: str = ""
     note: str = ""
+    collection_id: str = ""
 
 
 @dataclass
@@ -61,6 +73,7 @@ class Marking:
     confidence: float = 1.0
     source: str = "manual"
     note: str = ""
+    label: str = ""
 
     @property
     def length(self):
@@ -69,6 +82,8 @@ class Marking:
 
 @dataclass
 class RoomSpec:
+    reflect_min: float = 0.35
+    reflect_max: float = 0.75
     x_min: float = 4.0
     x_max: float = 12.0
     y_min: float = 3.0
@@ -92,6 +107,11 @@ class Scenario:
 
 @dataclass
 class SamplingSpec:
+    test_new_conditions: bool = True
+    test_room_share: float = 0.25
+    test_sector_share: float = 0.25
+    allow_triples: bool = False
+    split_test: float = 0.15
     budget: int = 240
     seed: int = 20260601
     scene_duration: float = 6.0
@@ -128,9 +148,11 @@ class Project:
     created: str = field(default_factory=now_iso)
     modified: str = field(default_factory=now_iso)
     classes: list = field(default_factory=list)
+    collections: list = field(default_factory=list)
     representatives: list = field(default_factory=list)
     recordings: list = field(default_factory=list)
     markings: list = field(default_factory=list)
+    aliases: dict = field(default_factory=dict)
     room: RoomSpec = field(default_factory=RoomSpec)
     scenarios: list = field(default_factory=list)
     sampling: SamplingSpec = field(default_factory=SamplingSpec)
@@ -158,6 +180,15 @@ class Project:
             if r.id == rid:
                 return r
         return None
+
+    def find_collection(self, cid):
+        for c in self.collections:
+            if c.id == cid:
+                return c
+        return None
+
+    def unresolved_markings(self):
+        return [m for m in self.markings if not m.representative_id]
 
     def find_marking(self, mid):
         for m in self.markings:
@@ -194,6 +225,8 @@ class Project:
         return " / ".join(parts)
 
     def representatives_of(self, class_id):
+        if not class_id:
+            return [r for r in self.representatives if not r.class_id]
         ids = set(self.descendants(class_id))
         return [r for r in self.representatives if r.class_id in ids]
 
@@ -225,13 +258,20 @@ class Project:
         proj.created = data.get("created", proj.created)
         proj.modified = data.get("modified", proj.modified)
         proj.classes = [ClassNode(**_pick(c, ClassNode)) for c in data.get("classes", [])]
+        proj.collections = [Collection(**_pick(c, Collection)) for c in data.get("collections", [])]
         proj.representatives = [Representative(**_pick(r, Representative))
                                 for r in data.get("representatives", [])]
         proj.recordings = [Recording(**_pick(r, Recording)) for r in data.get("recordings", [])]
         proj.markings = [Marking(**_pick(m, Marking)) for m in data.get("markings", [])]
+        proj.aliases = dict(data.get("aliases") or {})
         proj.room = RoomSpec(**_pick(data.get("room", {}), RoomSpec))
         proj.scenarios = [Scenario(**_pick(s, Scenario)) for s in data.get("scenarios", [])]
-        proj.sampling = SamplingSpec(**_pick(data.get("sampling", {}), SamplingSpec))
+        sampling_data = dict(data.get("sampling") or {})
+        if "split_test" not in sampling_data:
+            sampling_data["split_test"] = max(
+                0.0, 1.0 - float(sampling_data.get("split_train", 0.7))
+                - float(sampling_data.get("split_val", 0.15)))
+        proj.sampling = SamplingSpec(**_pick(sampling_data, SamplingSpec))
         proj.synth = SynthSpec(**_pick(data.get("synth", {}), SynthSpec))
         proj.synth.extra = dict((data.get("synth") or {}).get("extra", {}))
         proj.plan = data.get("plan") or {}
@@ -243,9 +283,11 @@ class Project:
         return {
             "classes": len(self.classes),
             "leaf_classes": len(self.leaf_classes()),
+            "collections": len(self.collections),
             "representatives": len(self.representatives),
             "recordings": len(self.recordings),
             "markings": len(self.markings),
+            "unresolved": len(self.unresolved_markings()),
             "audio_seconds": round(sum(r.duration_s for r in self.recordings), 2),
             "marked_seconds": round(sum(m.length for m in self.markings), 2),
         }

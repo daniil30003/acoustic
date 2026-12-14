@@ -1,16 +1,15 @@
 # -*- coding: utf-8 -*-
-"""
-Волна и регионы на pyqtgraph.
+"""Волна: линейка с шапкой бегунка, фокус-клип, память выделения для двойного клика."""
 
-Виджет обёрнут в собственный класс: вся настройка поведения сосредоточена здесь.
-Если pyqtgraph не установлен, вкладка остаётся рабочей: таблица интервалов
-позволяет вести разметку числами.
-"""
+import math
 
 import numpy as np
 
 from ..qt import QtWidgets, QtCore, QtGui, Qt, Signal, event_pos
 from ..audio.peaks import compute_peaks
+from . import theme
+from .theme import C
+from .hittest import resolve_double, pick_mark
 
 try:
     import pyqtgraph as pg
@@ -19,18 +18,22 @@ except Exception:
     pg = None
     HAVE_PYQTGRAPH = False
 
-PALETTE = ["#1f6feb", "#c2410c", "#15803d", "#7c3aed", "#b91c1c",
-           "#0e7490", "#a16207", "#be185d"]
+RULER_H = 20
+HEAD_W = 13
+HEAD_H = 15
+HEADER_H = 18
+HANDLE_W = 9
+HANDLE_H = 16
+GRAB = 8
+STEPS = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0]
 
 
 def class_color(class_id):
-    if not class_id:
-        return "#6b7280"
-    return PALETTE[sum(ord(c) for c in class_id) % len(PALETTE)]
-
+    return theme.class_color(class_id)
 
 
 def _set_brush(item, brush):
+    """LinearRegionItem.setBrush есть не во всех версиях pyqtgraph."""
     if hasattr(item, "setBrush"):
         item.setBrush(brush)
     else:
@@ -39,122 +42,198 @@ def _set_brush(item, brush):
 
 
 def _set_pen(item, pen):
+    """У старых LinearRegionItem нет setPen — красим внутренние линии."""
     if hasattr(item, "setPen"):
         item.setPen(pen)
-    else:
-        item.pen = pen
-        for line in getattr(item, "lines", []):
+        return
+    item.pen = pen
+    for line in getattr(item, "lines", []):
+        if hasattr(line, "setPen"):
             line.setPen(pen)
-        item.update()
+        else:
+            line.pen = pen
+            line.update()
+    item.update()
 
 
 if HAVE_PYQTGRAPH:
-    pg.setConfigOptions(antialias=False, background="w", foreground="k")
-
     class _Plot(pg.PlotWidget):
         def __init__(self, owner):
             super().__init__()
             self._owner = owner
-            self._draw_mode = False
-            self._drag_origin = None
 
-        def set_draw_mode(self, enabled):
-            self._draw_mode = bool(enabled)
-            self.setMouseEnabled(x=not enabled, y=False)
-            self.setCursor(Qt.CrossCursor if enabled else Qt.ArrowCursor)
-
-        def _to_time(self, event):
+        def _time(self, event):
             point = self.plotItem.vb.mapSceneToView(self.mapToScene(event_pos(event)))
             return float(point.x())
 
+        def drawForeground(self, painter, rect):
+            super().drawForeground(painter, rect)
+            painter.save()
+            painter.resetTransform()
+            self._owner._paint_overlay(painter)
+            painter.restore()
+
+        def wheelEvent(self, event):
+            delta = event.angleDelta().y() if hasattr(event, "angleDelta") else 0
+            shift = bool(event.modifiers() & Qt.ShiftModifier)
+            self._owner._on_wheel(delta, self._time(event), shift)
+            event.accept()
+
         def mousePressEvent(self, event):
-            if self._draw_mode and event.button() == Qt.LeftButton:
-                self._drag_origin = self._to_time(event)
-                self._owner._draw_begin(self._drag_origin)
+            pos = event_pos(event)
+            if event.button() == Qt.MiddleButton:
+                self._owner._pan_start(pos.x())
+                event.accept()
+                return
+            if event.button() == Qt.RightButton:
+                self._owner._context(self._time(event))
+                event.accept()
+                return
+            if event.button() == Qt.LeftButton:
+                self._owner._press(self._time(event), pos.x(), pos.y())
                 event.accept()
                 return
             super().mousePressEvent(event)
 
         def mouseMoveEvent(self, event):
-            if self._draw_mode and self._drag_origin is not None:
-                self._owner._draw_update(self._to_time(event))
+            pos = event_pos(event)
+            if self._owner._panning:
+                self._owner._pan_move(pos.x())
                 event.accept()
                 return
+            if self._owner._mode:
+                self._owner._move(self._time(event))
+                event.accept()
+                return
+            self._owner._hover(pos.x(), pos.y())
             super().mouseMoveEvent(event)
 
         def mouseReleaseEvent(self, event):
-            if self._draw_mode and self._drag_origin is not None:
-                self._owner._draw_finish(self._to_time(event))
-                self._drag_origin = None
+            if event.button() == Qt.MiddleButton and self._owner._panning:
+                self._owner._pan_end()
+                event.accept()
+                return
+            if self._owner._mode:
+                self._owner._release(self._time(event))
                 event.accept()
                 return
             super().mouseReleaseEvent(event)
 
+        def mouseDoubleClickEvent(self, event):
+            if event.button() == Qt.LeftButton:
+                pos = event_pos(event)
+                self._owner._double(self._time(event), pos.x(), pos.y())
+                event.accept()
+                return
+            super().mouseDoubleClickEvent(event)
+
 
 class WaveformView(QtWidgets.QWidget):
-    regionChanged = Signal(str, float, float)
-    regionSelected = Signal(str)
-    regionDrawn = Signal(float, float)
+    selectionChanged = Signal(float, float)
     seekRequested = Signal(float)
     viewChanged = Signal(float, float)
+    createRequested = Signal(float, float)
+    assignRequested = Signal(float, float)
+    markingActivated = Signal(str)
+    markingSelected = Signal(str)
+    markingEdited = Signal(str, float, float)
+    focusCleared = Signal()
+    contextRequested = Signal(float, str)
+    scrubStarted = Signal()
+    scrubMoved = Signal(float)
+    scrubFinished = Signal(float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._data = None
         self._sample_rate = 0
         self._duration = 0.0
-        self._regions = {}
-        self._meta = {}
-        self._selected = None
+        self._selection = (0.0, 0.0)
+        self._press_selection = (0.0, 0.0)
         self._snap = None
-        self._updating = False
-        self._temp = None
-        self._draw_mode = False
+        self._marks = []
+        self._overlays = []
+        self._focus = None
+        self._mode = None
+        self._grab = 0.0
+        self._origin = (0.0, 0.0)
+        self._preview = None
+        self._drag_start = 0.0
+        self._panning = False
+        self._pan_x = 0
+        self._pan_view = (0.0, 0.0)
 
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
         if not HAVE_PYQTGRAPH:
             self._plot = None
-            label = QtWidgets.QLabel(
-                "Для отображения волны установите pyqtgraph:\n"
-                "    pip install pyqtgraph\n\n"
-                "Разметка числами в таблице ниже продолжает работать.")
+            label = QtWidgets.QLabel("Для отображения волны установите pyqtgraph")
             label.setAlignment(Qt.AlignCenter)
-            label.setWordWrap(True)
             layout.addWidget(label)
             return
 
         self._plot = _Plot(self)
         self._plot.setMenuEnabled(False)
-        self._plot.showGrid(x=True, y=False, alpha=0.25)
-        self._plot.setLabel("bottom", "Время, с")
-        self._plot.setMinimumHeight(200)
-        self._plot.getPlotItem().getViewBox().setMouseMode(pg.ViewBox.PanMode)
-        self._plot.getPlotItem().getViewBox().enableAutoRange(axis="y", enable=False)
-        self._plot.getPlotItem().getViewBox().setRange(yRange=(-1.05, 1.05), padding=0)
+        self._plot.setMouseEnabled(x=False, y=False)
+        self._plot.setMouseTracking(True)
+        self._plot.setMinimumHeight(180)
+        vb = self._plot.getPlotItem().getViewBox()
+        vb.enableAutoRange(axis="y", enable=False)
+        vb.setRange(yRange=(-1.05, 1.05), padding=0)
         layout.addWidget(self._plot, 1)
 
-        pen = pg.mkPen("#1f6feb", width=1)
-        self._curve_min = pg.PlotDataItem([], [], pen=pen)
-        self._curve_max = pg.PlotDataItem([], [], pen=pen)
-        self._fill = pg.FillBetweenItem(self._curve_min, self._curve_max,
-                                        brush=pg.mkBrush(31, 111, 235, 70))
+        self._curve_min = pg.PlotDataItem([], [])
+        self._curve_max = pg.PlotDataItem([], [])
+        self._fill = pg.FillBetweenItem(self._curve_min, self._curve_max)
         self._plot.addItem(self._curve_min)
         self._plot.addItem(self._curve_max)
         self._plot.addItem(self._fill)
 
-        self._playhead = pg.InfiniteLine(pos=0.0, angle=90, movable=False,
-                                        pen=pg.mkPen("#b91c1c", width=2))
+        self._band = pg.LinearRegionItem(values=(0, 0), movable=False)
+        self._band.setZValue(9)
+        self._plot.addItem(self._band, ignoreBounds=True)
+
+        self._playhead = pg.InfiniteLine(pos=0.0, angle=90, movable=False)
+        self._playhead.setZValue(12)
         self._plot.addItem(self._playhead, ignoreBounds=True)
 
-        self._refresh_timer = QtCore.QTimer(self)
-        self._refresh_timer.setSingleShot(True)
-        self._refresh_timer.setInterval(35)
-        self._refresh_timer.timeout.connect(self._redraw_curve)
+        self._timer = QtCore.QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(30)
+        self._timer.timeout.connect(self._redraw)
+        vb.sigRangeChanged.connect(self._on_range)
 
-        self._plot.getPlotItem().getViewBox().sigRangeChanged.connect(self._on_range_changed)
-        self._plot.scene().sigMouseClicked.connect(self._on_click)
+        self.apply_theme()
+        theme.NOTIFIER.changed.connect(lambda *_: self.apply_theme())
+
+    # ---------- тема ----------
+
+    def apply_theme(self):
+        if self._plot is None:
+            return
+        self._plot.setBackground(C["plot_bg"])
+        self._plot.showGrid(x=True, y=False, alpha=0.22 if C["is_dark"] else 0.16)
+        for name in ("bottom", "left"):
+            axis = self._plot.getAxis(name)
+            axis.setPen(pg.mkPen(C["border_strong"]))
+            axis.setTextPen(pg.mkPen(C["plot_fg"]))
+        pen = pg.mkPen(C["wave"], width=1)
+        self._curve_min.setPen(pen)
+        self._curve_max.setPen(pen)
+        fill = QtGui.QColor(C["wave"])
+        fill.setAlpha(int(C["wave_fill_alpha"]))
+        self._fill.setBrush(pg.mkBrush(fill))
+        band = QtGui.QColor(C["accent"])
+        band.setAlpha(int(C["sel_alpha"]))
+        edge = QtGui.QColor(C["accent"])
+        edge.setAlpha(130)
+        _set_brush(self._band, pg.mkBrush(band))
+        _set_pen(self._band, pg.mkPen(edge, width=1))
+        self._playhead.setPen(pg.mkPen(C["playhead"], width=2))
+        self.set_markings(self._marks)
+        self._redraw()
+        self._plot.viewport().update()
 
     # ---------- данные ----------
 
@@ -162,36 +241,121 @@ class WaveformView(QtWidgets.QWidget):
         self._data = data
         self._sample_rate = int(sample_rate or 0)
         self._duration = float(duration or 0.0)
+        self._selection = (0.0, 0.0)
+        self._press_selection = (0.0, 0.0)
         if self._plot is None:
             return
-        vb = self._plot.getPlotItem().getViewBox()
-        vb.setLimits(xMin=0.0, xMax=max(self._duration, 0.1), minXRange=0.005)
+        self._plot.getPlotItem().getViewBox().setLimits(
+            xMin=0.0, xMax=max(self._duration, 0.1), minXRange=0.005)
+        self.set_markings(self._marks)
         self.fit()
 
     def clear_audio(self):
         self._data = None
         self._duration = 0.0
+        self._focus = None
         if self._plot is None:
             return
         self._curve_min.setData([], [])
         self._curve_max.setData([], [])
-        self.set_regions([])
+        self._band.setRegion((0, 0))
+        self.set_markings([])
+
+    def duration(self):
+        return self._duration
+
+    def set_markings(self, marks):
+        self._marks = list(marks)
+        if self._focus and not any(m["id"] == self._focus for m in self._marks):
+            self._focus = None
+        if self._plot is None:
+            return
+        for item in self._overlays:
+            self._plot.removeItem(item)
+        self._overlays = []
+        for mark in self._marks:
+            if mark["id"] == self._focus:
+                continue
+            active = bool(mark.get("active"))
+            color = QtGui.QColor(mark.get("color") or C["muted"])
+            brush = QtGui.QColor(color)
+            brush.setAlpha(int(C["mark_active"] if active else C["mark_idle"]))
+            edge = QtGui.QColor(color)
+            edge.setAlpha(165 if active else 80)
+            span = (0.06, 0.94) if active else (0.3, 0.7)
+            try:
+                item = pg.LinearRegionItem(values=(mark["onset"], mark["offset"]),
+                                           movable=False, span=span,
+                                           brush=pg.mkBrush(brush),
+                                           pen=pg.mkPen(edge, width=1))
+            except TypeError:
+                item = pg.LinearRegionItem(values=(mark["onset"], mark["offset"]),
+                                           movable=False,
+                                           brush=pg.mkBrush(brush),
+                                           pen=pg.mkPen(edge, width=1))
+            item.setZValue(6 if active else 4)
+            self._plot.addItem(item, ignoreBounds=True)
+            self._overlays.append(item)
+        self._plot.viewport().update()
+
+    def set_focus(self, mark_id):
+        self._focus = mark_id or None
+        self._preview = None
+        self.set_markings(self._marks)
+
+    def focused(self):
+        return self._focus
+
+    def _focused_mark(self):
+        if not self._focus:
+            return None
+        for mark in self._marks:
+            if mark["id"] == self._focus:
+                return mark
+        return None
+
+    def mark_at(self, time):
+        return pick_mark(self._marks, time)
+
+    # ---------- координаты ----------
+
+    def _px(self, t):
+        if self._plot is None:
+            return 0
+        vb = self._plot.getPlotItem().getViewBox()
+        scene = vb.mapViewToScene(QtCore.QPointF(float(t), 0.0))
+        return self._plot.mapFromScene(scene).x()
+
+    def _py(self, value):
+        if self._plot is None:
+            return 0
+        vb = self._plot.getPlotItem().getViewBox()
+        scene = vb.mapViewToScene(QtCore.QPointF(0.0, float(value)))
+        return self._plot.mapFromScene(scene).y()
+
+    def _clip_rect(self):
+        mark = self._focused_mark()
+        if mark is None or self._plot is None:
+            return None
+        onset, offset = self._preview if self._preview else (mark["onset"], mark["offset"])
+        x0, x1 = self._px(onset), self._px(offset)
+        top = self._py(1.05) + RULER_H + 2
+        bottom = self._py(-1.05)
+        return QtCore.QRect(min(x0, x1), top, max(2, abs(x1 - x0)),
+                            max(24, bottom - top)), onset, offset
+
+    # ---------- вид ----------
 
     def fit(self):
-        if self._plot is None:
-            return
-        self._plot.getPlotItem().getViewBox().setRange(
-            xRange=(0.0, max(self._duration, 0.1)), padding=0)
-        self._redraw_curve()
+        self.set_view(0.0, max(self._duration, 0.1))
 
-    def zoom(self, factor):
-        if self._plot is None:
-            return
-        vb = self._plot.getPlotItem().getViewBox()
-        (x0, x1), _ = vb.viewRange()
-        center = (x0 + x1) / 2.0
-        span = max(0.005, (x1 - x0) * float(factor))
-        self.set_view(center - span / 2.0, center + span / 2.0)
+    def zoom(self, factor, center=None):
+        start, end = self.current_view()
+        if center is None:
+            center = (start + end) / 2.0
+        span = max(0.01, (end - start) * float(factor))
+        ratio = (center - start) / max(1e-9, end - start)
+        self.set_view(center - span * ratio, center + span * (1 - ratio))
 
     def set_view(self, start, end):
         if self._plot is None:
@@ -201,6 +365,7 @@ class WaveformView(QtWidgets.QWidget):
         if end - start < 0.005:
             end = start + 0.005
         self._plot.getPlotItem().getViewBox().setRange(xRange=(start, end), padding=0)
+        self._plot.viewport().update()
 
     def current_view(self):
         if self._plot is None:
@@ -208,88 +373,23 @@ class WaveformView(QtWidgets.QWidget):
         (x0, x1), _ = self._plot.getPlotItem().getViewBox().viewRange()
         return (float(x0), float(x1))
 
-    def focus_region(self, onset, offset):
-        span = max(0.05, (offset - onset) * 1.6)
-        center = (onset + offset) / 2.0
-        self.set_view(center - span / 2.0, center + span / 2.0)
-
-    # ---------- регионы ----------
-
-    def set_regions(self, regions):
-        self._meta = {r["id"]: r for r in regions}
-        if self._plot is None:
-            return
-        self._updating = True
-        try:
-            for item in self._regions.values():
-                self._plot.removeItem(item)
-            self._regions = {}
-            for r in regions:
-                color = QtGui.QColor(r.get("color") or class_color(r.get("label", "")))
-                brush = QtGui.QColor(color)
-                brush.setAlpha(45)
-                item = pg.LinearRegionItem(
-                    values=(r["onset"], r["offset"]),
-                    movable=True,
-                    bounds=(0.0, max(self._duration, 0.1)),
-                    brush=pg.mkBrush(brush),
-                    pen=pg.mkPen(color, width=1),
-                    swapMode="block",
-                )
-                item.setZValue(5)
-                identifier = r["id"]
-                item.sigRegionChangeFinished.connect(
-                    lambda _item, ident=identifier: self._on_region_finished(ident))
-                self._plot.addItem(item)
-                self._regions[identifier] = item
-            self.select_region(self._selected)
-        finally:
-            self._updating = False
-
-    def select_region(self, identifier):
-        self._selected = identifier
-        if self._plot is None:
-            return
-        for ident, item in self._regions.items():
-            meta = self._meta.get(ident, {})
-            color = QtGui.QColor(meta.get("color") or class_color(meta.get("label", "")))
-            selected = ident == identifier
-            brush = QtGui.QColor(color)
-            brush.setAlpha(85 if selected else 45)
-            _set_brush(item, pg.mkBrush(brush))
-            _set_pen(item, pg.mkPen(color, width=3 if selected else 1))
-            item.setZValue(8 if selected else 5)
-    def _on_region_finished(self, identifier):
-        if self._updating:
-            return
-        item = self._regions.get(identifier)
-        if item is None:
-            return
-        start, end = [float(v) for v in item.getRegion()]
-        start, end = self._snapped(start), self._snapped(end)
-        start = max(0.0, start)
-        end = min(max(self._duration, 0.1), end)
-        if end <= start:
-            self.set_regions(list(self._meta.values()))
-            return
-        self.regionChanged.emit(identifier, start, end)
-
-    # ---------- курсор и мышь ----------
-
-    def set_playhead(self, seconds):
-        if self._plot is None:
-            return
-        self._playhead.setPos(max(0.0, float(seconds)))
+    def shift_view(self, delta_seconds):
+        start, end = self.current_view()
+        span = end - start
+        limit = max(0.0, max(self._duration, 0.1) - span)
+        new_start = min(limit, max(0.0, start + float(delta_seconds)))
+        self.set_view(new_start, new_start + span)
 
     def playhead(self):
         if self._plot is None:
             return 0.0
         return float(self._playhead.value())
 
-    def set_draw_mode(self, enabled):
-        self._draw_mode = bool(enabled)
-        if self._plot is not None:
-            self._plot.set_draw_mode(enabled)
+    def set_playhead(self, seconds):
+        if self._plot is None:
+            return
+        self._playhead.setPos(max(0.0, min(self._duration, float(seconds))))
+        self._plot.viewport().update()
 
     def set_snap(self, step):
         self._snap = float(step) if step and float(step) > 0 else None
@@ -299,68 +399,339 @@ class WaveformView(QtWidgets.QWidget):
             return round(value / self._snap) * self._snap
         return value
 
-    def _on_click(self, event):
-        if self._draw_mode or self._plot is None:
-            return
-        if event.button() != Qt.LeftButton:
-            return
-        point = self._plot.getPlotItem().getViewBox().mapSceneToView(event.scenePos())
-        time = float(point.x())
-        if time < 0 or time > self._duration:
-            return
-        for ident, meta in self._meta.items():
-            if meta["onset"] <= time <= meta["offset"]:
-                self.regionSelected.emit(ident)
-                break
-        self.seekRequested.emit(time)
+    def _clamp(self, value):
+        return max(0.0, min(self._duration, value))
 
-    # ---------- рисование ----------
+    # ---------- перемотка ----------
 
-    def _draw_begin(self, time):
+    def _pan_start(self, x):
+        self._panning = True
+        self._pan_x = float(x)
+        self._pan_view = self.current_view()
+        if self._plot is not None:
+            self._plot.setCursor(Qt.ClosedHandCursor)
+
+    def _pan_move(self, x):
+        start, end = self._pan_view
+        span = end - start
+        width = max(1, self._plot.width() if self._plot is not None else 1)
+        delta = (float(x) - self._pan_x) / float(width) * span
+        limit = max(0.0, max(self._duration, 0.1) - span)
+        new_start = min(limit, max(0.0, start - delta))
+        self.set_view(new_start, new_start + span)
+
+    def _pan_end(self):
+        self._panning = False
+        if self._plot is not None:
+            self._plot.unsetCursor()
+
+    # ---------- выделение ----------
+
+    def selection(self):
+        return self._selection
+
+    def set_selection(self, start, end):
+        start = self._clamp(float(start))
+        end = self._clamp(float(end))
+        if end < start:
+            start, end = end, start
+        self._selection = (start, end)
+        if self._plot is not None:
+            self._band.setRegion((start, end))
+        self.selectionChanged.emit(start, end)
+
+    def select_all(self):
+        self.set_selection(0.0, self._duration)
+
+    def clear_selection(self):
+        self.set_selection(0.0, 0.0)
+
+    # ---------- фокус-модель ----------
+
+    def _head_hit(self, x, y):
+        if self._plot is None:
+            return False
+        if y > RULER_H + 3:
+            return False
+        return abs(x - self._px(self.playhead())) <= HEAD_W // 2 + 4 or y <= RULER_H
+
+    def _hit(self, x, y):
+        clip = self._clip_rect()
+        if clip is None:
+            return None
+        rect, _, _ = clip
+        if abs(x - rect.left()) <= GRAB and rect.top() - 4 <= y <= rect.bottom():
+            return "left"
+        if abs(x - rect.right()) <= GRAB and rect.top() - 4 <= y <= rect.bottom():
+            return "right"
+        if rect.left() < x < rect.right() and rect.top() <= y <= rect.bottom():
+            return "move"
+        return None
+
+    def _hover(self, x, y):
         if self._plot is None:
             return
-        time = max(0.0, min(self._duration, self._snapped(time)))
-        self._temp = pg.LinearRegionItem(values=(time, time), movable=False,
-                                         brush=pg.mkBrush(21, 128, 61, 60),
-                                         pen=pg.mkPen("#15803d", width=2, style=Qt.DashLine))
-        self._temp.setZValue(20)
-        self._plot.addItem(self._temp)
-        self._draw_start = time
-
-    def _draw_update(self, time):
-        if self._temp is None:
+        if self._head_hit(x, y):
+            self._plot.setCursor(Qt.SizeHorCursor)
             return
-        time = max(0.0, min(self._duration, self._snapped(time)))
-        self._temp.setRegion((min(self._draw_start, time), max(self._draw_start, time)))
+        mode = self._hit(x, y)
+        if mode in ("left", "right"):
+            self._plot.setCursor(Qt.SizeHorCursor)
+        elif mode == "move":
+            self._plot.setCursor(Qt.OpenHandCursor)
+        else:
+            self._plot.unsetCursor()
 
-    def _draw_finish(self, time):
-        if self._temp is None:
+    def _press(self, time, x, y):
+        time = self._snapped(self._clamp(time))
+        self._press_selection = self._selection
+        if self._head_hit(x, y):
+            self._mode = "scrub"
+            self.set_playhead(time)
+            self.scrubStarted.emit()
+            self.scrubMoved.emit(time)
+            if self._plot is not None:
+                self._plot.setCursor(Qt.SizeHorCursor)
             return
-        time = max(0.0, min(self._duration, self._snapped(time)))
-        start = min(self._draw_start, time)
-        end = max(self._draw_start, time)
-        self._plot.removeItem(self._temp)
-        self._temp = None
-        if end - start > 0.001:
-            self.regionDrawn.emit(start, end)
+        mode = self._hit(x, y)
+        if mode:
+            mark = self._focused_mark()
+            self._mode = mode
+            self._grab = time
+            self._origin = (mark["onset"], mark["offset"])
+            self._preview = self._origin
+            self.markingSelected.emit(mark["id"])
+            if self._plot is not None:
+                self._plot.setCursor(Qt.SizeHorCursor if mode != "move" else Qt.ClosedHandCursor)
+            return
+        if self._focus:
+            self._focus = None
+            self._preview = None
+            self.set_markings(self._marks)
+            self.focusCleared.emit()
+        self._mode = "select"
+        self._drag_start = time
+        self.set_selection(time, time)
+
+    def _move(self, time):
+        time = self._snapped(self._clamp(time))
+        if self._mode == "scrub":
+            self.set_playhead(time)
+            self.scrubMoved.emit(time)
+            return
+        if self._mode == "select":
+            self.set_selection(min(self._drag_start, time), max(self._drag_start, time))
+            return
+        onset, offset = self._origin
+        if self._mode == "move":
+            length = offset - onset
+            new_onset = max(0.0, min(self._duration - length, onset + (time - self._grab)))
+            self._preview = (new_onset, new_onset + length)
+        elif self._mode == "left":
+            self._preview = (max(0.0, min(time, offset - 0.01)), offset)
+        elif self._mode == "right":
+            self._preview = (onset, min(self._duration, max(time, onset + 0.01)))
+        if self._plot is not None:
+            self._plot.viewport().update()
+
+    def _release(self, time):
+        mode = self._mode
+        self._mode = None
+        if self._plot is not None:
+            self._plot.unsetCursor()
+        if mode == "scrub":
+            time = self._snapped(self._clamp(time))
+            self.set_playhead(time)
+            self.scrubFinished.emit(time)
+            return
+        if mode == "select":
+            time = self._snapped(self._clamp(time))
+            if abs(time - self._drag_start) < 0.005:
+                self.set_selection(time, time)
+                self.seekRequested.emit(time)
+            else:
+                self.set_selection(min(self._drag_start, time), max(self._drag_start, time))
+            return
+        if self._preview and self._focus:
+            onset, offset = self._preview
+            self._preview = None
+            if offset - onset >= 0.01:
+                self.markingEdited.emit(self._focus, round(onset, 4), round(offset, 4))
+
+    def _double(self, time, x, y):
+        time = self._clamp(time)
+        if self._head_hit(x, y):
+            return
+        decision = resolve_double(self._press_selection, self._selection, time,
+                                  self._focused_mark(), self._marks, self._duration)
+        if decision["kind"] == "focus":
+            self.markingSelected.emit(decision["mark_id"])
+            self.markingActivated.emit(decision["mark_id"])
+            return
+        onset, offset = decision["onset"], decision["offset"]
+        if offset - onset >= 0.01:
+            self.clear_selection()
+            self.assignRequested.emit(onset, offset)
+
+    def _context(self, time):
+        time = self._clamp(time)
+        mark_id = self._focus or self.mark_at(time)
+        if mark_id:
+            self.markingSelected.emit(mark_id)
+        self.contextRequested.emit(time, mark_id or "")
+
+    def _on_wheel(self, delta, center, shift=False):
+        if delta == 0:
+            return
+        if shift:
+            start, end = self.current_view()
+            self.shift_view(-(end - start) * 0.18 * (1 if delta > 0 else -1))
+            return
+        self.zoom(0.85 if delta > 0 else 1.0 / 0.85, center)
 
     # ---------- отрисовка ----------
 
-    def _on_range_changed(self, *_):
+    def _ruler_step(self, span, width):
+        target = span * 90.0 / max(120.0, float(width))
+        for step in STEPS:
+            if step >= target:
+                return step
+        return STEPS[-1]
+
+    def _paint_ruler(self, painter):
+        width = self._plot.width()
+        painter.fillRect(QtCore.QRect(0, 0, width, RULER_H), QtGui.QColor(C["ruler_bg"]))
+        painter.setPen(QtGui.QPen(QtGui.QColor(C["ruler_line"]), 1))
+        painter.drawLine(0, RULER_H - 1, width, RULER_H - 1)
+
+        start, end = self.current_view()
+        step = self._ruler_step(end - start, width)
+        font = painter.font()
+        font.setPointSizeF(max(7.0, font.pointSizeF() - 1.0))
+        font.setBold(False)
+        painter.setFont(font)
+        decimals = 2 if step < 0.1 else (1 if step < 1 else 0)
+        tick = math.ceil(start / step) * step
+        guard = 0
+        while tick <= end and guard < 400:
+            x = self._px(tick)
+            painter.setPen(QtGui.QPen(QtGui.QColor(C["ruler_line"]), 1))
+            painter.drawLine(x, RULER_H - 6, x, RULER_H - 1)
+            painter.setPen(QtGui.QColor(C["ruler_text"]))
+            painter.drawText(QtCore.QRect(x + 3, 0, 70, RULER_H - 3),
+                             Qt.AlignVCenter | Qt.AlignLeft,
+                             "{:.{d}f}".format(tick, d=decimals))
+            tick += step
+            guard += 1
+
+        x = self._px(self.playhead())
+        head = QtCore.QRect(x - HEAD_W // 2, 1, HEAD_W, HEAD_H)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        head_color = QtGui.QColor(C["playhead"])
+        painter.setPen(QtGui.QPen(head_color.darker(140), 1))
+        painter.setBrush(head_color)
+        painter.drawRoundedRect(head, 3, 3)
+        painter.setPen(QtGui.QPen(QtGui.QColor(theme.on_color(C["playhead"])), 1))
+        cx = head.center().x()
+        painter.drawLine(cx - 2, head.top() + 4, cx - 2, head.bottom() - 4)
+        painter.drawLine(cx + 2, head.top() + 4, cx + 2, head.bottom() - 4)
+        tail = QtGui.QPolygon([QtCore.QPoint(head.left() + 2, head.bottom()),
+                               QtCore.QPoint(head.right() - 2, head.bottom()),
+                               QtCore.QPoint(cx, head.bottom() + 4)])
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(head_color)
+        painter.drawPolygon(tail)
+
+    def _paint_overlay(self, painter):
         if self._plot is None:
             return
-        self._refresh_timer.start()
+        clip = self._clip_rect()
+        if clip is not None:
+            rect, onset, offset = clip
+            mark = self._focused_mark()
+            color = QtGui.QColor(mark.get("color") or C["accent"])
+            painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+
+            body = QtCore.QRect(rect.left(), rect.top() + HEADER_H,
+                                rect.width(), max(6, rect.height() - HEADER_H - 2))
+            fill = QtGui.QColor(color)
+            fill.setAlpha(58 if C["is_dark"] else 48)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(fill)
+            painter.drawRoundedRect(body, 4, 4)
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QtGui.QPen(color, 2))
+            painter.drawRoundedRect(body, 4, 4)
+
+            header = QtCore.QRect(rect.left(), rect.top(), rect.width(), HEADER_H)
+            head_fill = QtGui.QColor(color)
+            head_fill.setAlpha(232)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(head_fill)
+            painter.drawRoundedRect(header, 4, 4)
+            painter.fillRect(QtCore.QRect(rect.left(), rect.top() + HEADER_H - 4,
+                                          rect.width(), 4), head_fill)
+
+            painter.setPen(QtGui.QColor(theme.on_color(color.name())))
+            font = painter.font()
+            font.setBold(True)
+            font.setPointSizeF(max(7.5, font.pointSizeF() - 0.5))
+            painter.setFont(font)
+            metrics = QtGui.QFontMetrics(font)
+            timing = "{:.3f} → {:.3f}".format(onset, offset)
+            timing_w = metrics.horizontalAdvance(timing) + 16
+            name_rect = QtCore.QRect(rect.left() + HANDLE_W + 4, rect.top(),
+                                     max(0, rect.width() - timing_w - HANDLE_W - 8), HEADER_H)
+            if name_rect.width() > 24:
+                painter.drawText(name_rect, Qt.AlignVCenter | Qt.AlignLeft,
+                                 metrics.elidedText(mark.get("label") or "фрагмент",
+                                                    Qt.ElideRight, name_rect.width()))
+            if rect.width() > timing_w + 40:
+                painter.drawText(QtCore.QRect(rect.right() - timing_w - HANDLE_W, rect.top(),
+                                              timing_w, HEADER_H),
+                                 Qt.AlignVCenter | Qt.AlignRight, timing)
+
+            guide = QtGui.QColor(color)
+            guide.setAlpha(150)
+            painter.setPen(QtGui.QPen(guide, 1, Qt.DashLine))
+            painter.drawLine(rect.left(), rect.top() + HEADER_H, rect.left(), rect.bottom())
+            painter.drawLine(rect.right(), rect.top() + HEADER_H, rect.right(), rect.bottom())
+
+            for handle_x in (rect.left(), rect.right()):
+                handle = QtCore.QRect(handle_x - HANDLE_W // 2, rect.top() + 1, HANDLE_W, HANDLE_H)
+                painter.setPen(QtGui.QPen(color.darker(140), 1))
+                painter.setBrush(QtGui.QColor(C["surface"]))
+                painter.drawRoundedRect(handle, 3, 3)
+                painter.setPen(QtGui.QPen(color, 1))
+                cx = handle.center().x()
+                painter.drawLine(cx - 1, handle.top() + 4, cx - 1, handle.bottom() - 4)
+                painter.drawLine(cx + 1, handle.top() + 4, cx + 1, handle.bottom() - 4)
+
+            if self._mode in ("left", "right", "move"):
+                bubble = QtCore.QRect(rect.center().x() - 34, rect.bottom() - 20, 68, 17)
+                painter.setBrush(QtGui.QColor(C["overlay"]))
+                painter.setPen(QtGui.QPen(QtGui.QColor(C["success"]), 1))
+                painter.drawRoundedRect(bubble, 4, 4)
+                painter.setPen(QtGui.QColor(C["success"]))
+                painter.drawText(bubble, Qt.AlignCenter, "{:.3f} с".format(offset - onset))
+
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, False)
+        self._paint_ruler(painter)
+
+    def _on_range(self, *_):
+        if self._plot is None:
+            return
+        self._timer.start()
         start, end = self.current_view()
         self.viewChanged.emit(start, end)
 
-    def _redraw_curve(self):
+    def _redraw(self):
         if self._plot is None or self._data is None or self._sample_rate <= 0:
             return
         start, end = self.current_view()
         width = max(200, int(self._plot.width()))
-        a = int(start * self._sample_rate)
-        b = int(end * self._sample_rate)
-        mins, maxs = compute_peaks(self._data, a, b, width)
+        mins, maxs = compute_peaks(self._data, int(start * self._sample_rate),
+                                   int(end * self._sample_rate), width)
         xs = np.linspace(start, end, width)
         self._curve_min.setData(xs, mins)
         self._curve_max.setData(xs, maxs)

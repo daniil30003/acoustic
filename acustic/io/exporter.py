@@ -15,6 +15,7 @@ COMPONENTS = [
     ("markings", "markings.csv", "разметка: запись + представитель + интервал"),
     ("scenes", "scenes.csv", "план сцен с DOA и сплитом"),
     ("coverage", "coverage_report.json", "достигнутое покрытие выборки"),
+    ("coverage_text", "coverage.txt", "отчёт о покрытии простыми словами"),
     ("project", "project.json", "полный проект для восстановления"),
     ("renders", "renders/*", "многоканальные WAV, events.csv, manifest.json"),
     ("readme", "README.txt", "описание датасета и соглашений"),
@@ -86,6 +87,9 @@ def _string_components(controller, selection):
     if selection.get("coverage") and project.coverage:
         out["coverage_report.json"] = json.dumps(
             project.coverage, ensure_ascii=False, indent=2).encode("utf-8")
+    if selection.get("coverage_text") and project.coverage:
+        from ..sampling.coverage import coverage_text
+        out["coverage.txt"] = coverage_text(project.coverage).encode("utf-8")
     if selection.get("project"):
         data = project.to_dict()
         data["jobs"] = [{k: v for k, v in j.items() if k != "log"} for j in data.get("jobs", [])]

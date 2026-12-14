@@ -9,11 +9,12 @@ TAXONOMY_COLUMNS = ["class_id", "name", "parent_id", "aliases"]
 REPRESENTATIVE_COLUMNS = ["representative_id", "name", "class_id", "weight",
                           "gain_db", "license", "note"]
 RECORDING_COLUMNS = ["recording_id", "file", "duration_s", "sample_rate", "license", "note"]
-MARKING_COLUMNS = ["recording_id", "representative_id", "onset", "offset",
+MARKING_COLUMNS = ["recording_id", "representative_id", "label", "onset", "offset",
                    "confidence", "source", "note"]
-SCENE_COLUMNS = ["scene_id", "scenario", "room_id", "room_x", "room_y", "room_z", "t60",
-                 "representative_id", "class_id", "recording_id", "onset", "offset",
-                 "azimuth", "elevation", "distance", "motion", "gain_db", "snr_db", "split"]
+SCENE_COLUMNS = ["scene_id", "scenario", "split", "room_id", "room_x", "room_y", "room_z",
+                 "reflect", "t60", "held_out", "representative_id", "class_id",
+                 "collection", "recording_id", "onset", "offset",
+                 "azimuth", "elevation", "distance", "motion", "gain_db", "snr_db"]
 
 ENCODINGS = ("utf-8-sig", "utf-8", "cp1251")
 
@@ -107,9 +108,17 @@ def recording_rows(project):
 
 def marking_rows(project):
     return [{"recording_id": m.recording_id, "representative_id": m.representative_id,
-             "onset": m.onset, "offset": m.offset, "confidence": m.confidence,
-             "source": m.source, "note": m.note}
+             "label": m.label, "onset": m.onset, "offset": m.offset,
+             "confidence": m.confidence, "source": m.source, "note": m.note}
             for m in project.markings]
+
+
+def _collection_name(project, recording_id):
+    rec = project.find_recording(recording_id) if recording_id else None
+    if rec is None:
+        return ""
+    collection = project.find_collection(getattr(rec, "collection_id", ""))
+    return collection.name if collection is not None else ""
 
 
 def scene_rows(project):
@@ -122,7 +131,10 @@ def scene_rows(project):
             rows.append({
                 "scene_id": scene.get("id", ""),
                 "scenario": "+".join(scene.get("classes", [])),
+                "split": source.get("split", scene.get("split", "")),
                 "room_id": room.get("id", ""),
+                "reflect": room.get("reflect", ""),
+                "held_out": int(bool(room.get("held_out"))),
                 "room_x": dims[0] if len(dims) > 0 else "",
                 "room_y": dims[1] if len(dims) > 1 else "",
                 "room_z": dims[2] if len(dims) > 2 else "",
@@ -130,6 +142,7 @@ def scene_rows(project):
                 "representative_id": source.get("representative_id", ""),
                 "class_id": source.get("class_id", ""),
                 "recording_id": source.get("recording_id", ""),
+                "collection": _collection_name(project, source.get("recording_id", "")),
                 "onset": source.get("onset", ""),
                 "offset": source.get("offset", ""),
                 "azimuth": doa.get("azimuth", ""),
@@ -138,7 +151,6 @@ def scene_rows(project):
                 "motion": source.get("motion", ""),
                 "gain_db": source.get("gain_db", ""),
                 "snr_db": scene.get("snr", ""),
-                "split": source.get("split", ""),
             })
     return rows
 

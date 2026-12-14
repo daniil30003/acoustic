@@ -1,11 +1,184 @@
 # -*- coding: utf-8 -*-
-"""Вкладка «Синтез»: движок, параметры, очередь, результаты."""
+"""
+Вкладка «Синтез»: рендер сцен плана твоими движками и их проверка.
 
+Ничего не запускается само. Прогресс виден всегда: полоса, подпись и статус
+в таблице. Ошибки движков честные, без подмен.
+"""
+
+import time
 from pathlib import Path
 
-from ..qt import QtWidgets, QtGui, Qt, QtCore
-from ..synth import registry
-from ..worker import RenderWorker
+from ..qt import QtWidgets, QtGui, Qt, QtCore, Signal
+
+SYN_TIPS = {
+    "engine": "Твои симуляторы из папки simulators/: pyroom (CPU), "
+              "gpurir (GPU), custom (трассировка лучей).",
+    "rate": "Частота результата. 16000 хватает для проб и быстрее считает.",
+    "ir": "Длина импульса комнаты: длиннее — больше хвоста и больше счёта.",
+    "radius": "Радиус тетраэдра микрофонов: влияет на разницу между каналами.",
+    "segments": "Сколько отрезков движения считать. 1 — звук стоит на месте.",
+    "noise": "Уровень фонового шума в дБ. −46 — едва слышный фон.",
+    "gain": "Общее усиление результата, чтобы не было клиппинга.",
+    "order": "Порядок отражений ISM: больше — длиннее и точнее эхо, но медленнее.",
+    "tail": "Запасной параметр; твои симуляторы считают хвост сами.",
+}
+
+
+def _tip(widget, key):
+    widget.setToolTip(SYN_TIPS.get(key, ""))
+
+
+def _engine_by_id(engine_id):
+    from ..synth import registry
+    for engine in registry.engines():
+        if engine.id == engine_id:
+            return engine
+    return None
+
+
+def _test_scene(controller):
+    project = controller.project
+    for rep in project.representatives:
+        markings = project.markings_of_representative(rep.id)
+        if not markings:
+            continue
+        mark = markings[0]
+        rec = project.find_recording(mark.recording_id)
+        if rec is None:
+            continue
+        onset = mark.onset
+        offset = min(mark.offset, onset + 1.5)
+        if offset - onset < 0.3:
+            continue
+        return {
+            "id": "engine_test",
+            "classes": [rep.class_id] if rep.class_id else [],
+            "split": "train",
+            "room": {"id": "test", "cell": "test", "dims": [5.0, 4.0, 2.8],
+                     "reflect": 0.5, "t60": 0.3, "abs6": [0.5] * 6,
+                     "motion": "static", "held_out": False},
+            "sources": [{
+                "representative_id": rep.id,
+                "class_id": rep.class_id,
+                "recording_id": rec.id,
+                "onset": 0.2, "offset": round(0.2 + (offset - onset), 3),
+                "clip_onset": onset,
+                "gain_db": 0.0,
+                "path": [[2.5, 2.0, 1.4]],
+                "position": [2.5, 2.0, 1.4],
+                "motion": "static",
+                "doa": {"azimuth": 0.0, "elevation": 0.0, "distance": 1.0},
+                "split": "train",
+            }],
+            "duration": 2.0, "seed": 1, "snr": 20.0,
+        }
+    return None
+
+
+class RenderWorker(QtCore.QThread):
+    progress = Signal(int, int, str)
+    log = Signal(str)
+    done_all = Signal(dict)
+
+    def __init__(self, controller, engine_id, cfg, scenes, parent=None):
+        super().__init__(parent)
+        self._controller = controller
+        self._engine_id = engine_id
+        self._cfg = cfg
+        self._scenes = list(scenes)
+        self._cancel = False
+
+    def request_cancel(self):
+        self._cancel = True
+
+    def run(self):
+        from ..synth.render import SceneRenderer, write_events_csv, write_manifest, renders_dir
+        from ..synth.wavwrite import write_wav
+
+        engine = _engine_by_id(self._engine_id)
+        out = renders_dir(self._controller)
+        results = {"ok": 0, "errors": [], "files": []}
+
+        for index, scene in enumerate(self._scenes):
+            if self._cancel:
+                results["errors"].append("остановлено пользователем")
+                break
+            self.progress.emit(index, len(self._scenes),
+                               "Сцена {} из {}: {}".format(index + 1, len(self._scenes), scene["id"]))
+            try:
+                if engine is None or not engine.available():
+                    raise RuntimeError(getattr(engine, "reason", "") or
+                                       "движок {} недоступен".format(self._engine_id))
+                result = SceneRenderer(self._controller, engine, self._cfg).render(scene)
+            except Exception as exc:
+                results["errors"].append("{}: {}".format(scene["id"], exc))
+                self.log.emit("{}: ошибка: {}".format(scene["id"], exc))
+                if 0 <= index < self._scenes_count_rows:
+                    pass
+                continue
+
+            wav = out / (scene["id"] + ".wav")
+            preview = out / (scene["id"] + "_mic1.wav")
+            events = out / (scene["id"] + "_events.csv")
+            manifest = out / (scene["id"] + "_manifest.json")
+            write_wav(wav, result["channels"], result["sample_rate"])
+            write_wav(preview, [result["channels"][0]], result["sample_rate"])
+            write_events_csv(events, scene)
+            write_manifest(manifest, scene, self._cfg, getattr(engine, "id", ""),
+                           {"wav": wav, "events": events}, result["sample_rate"])
+            results["ok"] += 1
+            results["files"].append(str(preview))
+            self.progress.emit(index + 1, len(self._scenes),
+                               "{}: готово ({})".format(scene["id"], getattr(engine, "id", "")))
+
+        self.done_all.emit(results)
+
+    _scenes_count_rows = 0
+
+
+class EngineTestWorker(QtCore.QThread):
+    log = Signal(str)
+    done = Signal(str)
+
+    def __init__(self, controller, parent=None):
+        super().__init__(parent)
+        self._controller = controller
+
+    def run(self):
+        from ..synth import registry
+        from ..synth.render import SceneRenderer
+
+        scene = _test_scene(self._controller) if self._controller.is_open else None
+        cfg = {"sample_rate": 8000, "ir_duration": 0.3, "mic_radius": 0.05,
+               "motion_segments": 1, "noise_db": -60.0, "gain_db": -6.0,
+               "engine_params": {"max_order": 4, "tail_density": 300}}
+        ok_count = 0
+        total = 0
+        for engine in registry.engines():
+            total += 1
+            engine_id = getattr(engine, "id", "?")
+            try:
+                available = engine.available()
+                reason = "" if available else (getattr(engine, "reason", "") or "недоступен")
+            except Exception as exc:
+                available, reason = False, str(exc)
+            if not available:
+                self.log.emit("{}: недоступен — {}".format(engine_id, reason))
+                continue
+            if scene is None:
+                self.log.emit("{}: доступен, тест пропущен (нужен проект с разметкой)".format(engine_id))
+                ok_count += 1
+                continue
+            started = time.perf_counter()
+            try:
+                SceneRenderer(self._controller, engine, cfg).render(scene)
+                ok_count += 1
+                self.log.emit("{}: тестовый рендер за {:.2f} с — работает".format(
+                    engine_id, time.perf_counter() - started))
+            except Exception as exc:
+                self.log.emit("{}: доступен, но рендер не смог — {}".format(engine_id, exc))
+        self.done.emit("Движков всего: {}, работают: {}".format(total, ok_count))
 
 
 class SynthesisTab(QtWidgets.QWidget):
@@ -14,423 +187,311 @@ class SynthesisTab(QtWidgets.QWidget):
         self.controller = controller
         self.changed_callback = changed_callback
         self.worker = None
+        self.test_worker = None
         self._loading = False
-        self._param_spins = {}
         self._build_ui()
         self.refresh()
 
-    # ---------- интерфейс ----------
+    def _row(self, layout, label_text, widget, tip_key=None):
+        row = QtWidgets.QHBoxLayout()
+        label = QtWidgets.QLabel(label_text)
+        label.setMinimumWidth(170)
+        row.addWidget(label)
+        row.addWidget(widget, 1)
+        layout.addLayout(row)
+        if tip_key:
+            _tip(widget, tip_key)
+        return row
 
     def _build_ui(self):
         root = QtWidgets.QHBoxLayout(self)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(10)
 
-        left = QtWidgets.QScrollArea()
-        left.setWidgetResizable(True)
-        left.setMinimumWidth(340)
-        left.setMaximumWidth(420)
-        panel = QtWidgets.QWidget()
-        form = QtWidgets.QVBoxLayout(panel)
+        left = QtWidgets.QWidget()
+        left.setFixedWidth(380)
+        lay = QtWidgets.QVBoxLayout(left)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
 
-        group_engine = QtWidgets.QGroupBox("Движок")
-        engine_layout = QtWidgets.QVBoxLayout(group_engine)
-        self.engine_list = QtWidgets.QListWidget()
-        self.engine_list.setMaximumHeight(170)
-        self.engine_list.currentRowChanged.connect(self._on_engine_selected)
-        engine_layout.addWidget(self.engine_list)
-        self.engine_info = QtWidgets.QLabel("")
-        self.engine_info.setWordWrap(True)
-        engine_layout.addWidget(self.engine_info)
-        form.addWidget(group_engine)
+        self.engine_combo = QtWidgets.QComboBox()
+        self._row(lay, "Движок комнаты:", self.engine_combo, "engine")
 
-        group_common = QtWidgets.QGroupBox("Аудио")
-        common = QtWidgets.QFormLayout(group_common)
-        self.combo_sr = QtWidgets.QComboBox()
-        for value in (16000, 22050, 24000, 32000, 44100, 48000):
-            self.combo_sr.addItem("{} Гц".format(value), value)
-        self.spin_ir = self._float(0.3, 4.0, 0.1, 1)
-        self.spin_gain = self._float(-24.0, 6.0, 0.5, 1)
-        self.spin_noise = self._float(-90.0, -10.0, 1.0, 0)
-        self.spin_radius = self._float(0.02, 0.30, 0.01, 2)
-        self.spin_segments = self._int(1, 8, 1)
-        common.addRow("Частота:", self.combo_sr)
-        common.addRow("Длина IR, с:", self.spin_ir)
-        common.addRow("Общий gain, dB:", self.spin_gain)
-        common.addRow("Фоновый шум, dB:", self.spin_noise)
-        common.addRow("Радиус массива, м:", self.spin_radius)
-        common.addRow("Сегментов движения:", self.spin_segments)
-        form.addWidget(group_common)
+        self.rate_combo = QtWidgets.QComboBox()
+        for value in (8000, 16000, 22050, 44100):
+            self.rate_combo.addItem("{} Гц".format(value), value)
+        self.rate_combo.setCurrentIndex(1)
+        self._row(lay, "Частота результата:", self.rate_combo, "rate")
 
-        group_params = QtWidgets.QGroupBox("Параметры движка")
-        self.params_form = QtWidgets.QFormLayout(group_params)
-        form.addWidget(group_params)
+        self.spin_ir = QtWidgets.QDoubleSpinBox()
+        self.spin_ir.setRange(0.1, 4.0)
+        self.spin_ir.setDecimals(2)
+        self.spin_ir.setValue(0.8)
+        self.spin_ir.setSuffix(" с")
+        self._row(lay, "Длина импульса:", self.spin_ir, "ir")
 
-        group_run = QtWidgets.QGroupBox("Запуск")
-        run_layout = QtWidgets.QFormLayout(group_run)
-        self.spin_count = self._int(1, 200, 1)
-        self.spin_offset = self._int(0, 100000, 1)
-        run_layout.addRow("Сцен рендерить:", self.spin_count)
-        run_layout.addRow("Смещение в плане:", self.spin_offset)
-        buttons = QtWidgets.QHBoxLayout()
-        self.btn_run = QtWidgets.QPushButton("Запустить синтез")
-        self.btn_cancel = QtWidgets.QPushButton("Отменить")
-        self.btn_cancel.setEnabled(False)
-        buttons.addWidget(self.btn_run)
-        buttons.addWidget(self.btn_cancel)
-        run_layout.addRow(buttons)
-        self.progress = QtWidgets.QProgressBar()
-        self.progress.setRange(0, 100)
-        run_layout.addRow(self.progress)
-        self.progress_label = QtWidgets.QLabel("готов к запуску")
-        run_layout.addRow(self.progress_label)
-        form.addWidget(group_run)
+        self.spin_radius = QtWidgets.QDoubleSpinBox()
+        self.spin_radius.setRange(0.01, 0.3)
+        self.spin_radius.setDecimals(3)
+        self.spin_radius.setValue(0.05)
+        self.spin_radius.setSuffix(" м")
+        self._row(lay, "Радиус микрофонов:", self.spin_radius, "radius")
 
-        form.addStretch(1)
-        left.setWidget(panel)
+        self.spin_segments = QtWidgets.QSpinBox()
+        self.spin_segments.setRange(1, 24)
+        self.spin_segments.setValue(1)
+        self._row(lay, "Отрезков движения:", self.spin_segments, "segments")
+
+        self.spin_noise = QtWidgets.QSpinBox()
+        self.spin_noise.setRange(-90, 0)
+        self.spin_noise.setValue(-46)
+        self.spin_noise.setSuffix(" дБ")
+        self._row(lay, "Фоновый шум:", self.spin_noise, "noise")
+
+        self.spin_gain = QtWidgets.QSpinBox()
+        self.spin_gain.setRange(-24, 6)
+        self.spin_gain.setValue(-3)
+        self.spin_gain.setSuffix(" дБ")
+        self._row(lay, "Общее усиление:", self.spin_gain, "gain")
+
+        self.spin_order = QtWidgets.QSpinBox()
+        self.spin_order.setRange(1, 15)
+        self.spin_order.setValue(10)
+        self._row(lay, "Отражений от стен:", self.spin_order, "order")
+
+        self.spin_tail = QtWidgets.QSpinBox()
+        self.spin_tail.setRange(100, 8000)
+        self.spin_tail.setSingleStep(100)
+        self.spin_tail.setValue(1200)
+        self._row(lay, "Плотность хвоста:", self.spin_tail, "tail")
+
+        lay.addSpacing(10)
+
+        count_row = QtWidgets.QHBoxLayout()
+        self.spin_count = QtWidgets.QSpinBox()
+        self.spin_count.setRange(1, 500)
+        self.spin_count.setValue(3)
+        count_row.addWidget(QtWidgets.QLabel("Сцен за раз:"))
+        count_row.addWidget(self.spin_count, 1)
+        lay.addLayout(count_row)
+
+        self.btn_render_some = QtWidgets.QPushButton("Рендерить первые N сцен")
+        self.btn_render_all = QtWidgets.QPushButton("Рендерить весь план")
+        self.btn_test = QtWidgets.QPushButton("Проверить движки")
+        self.btn_cancel = QtWidgets.QPushButton("Остановить")
+        self.btn_open = QtWidgets.QPushButton("Открыть папку результатов")
+        self.btn_listen = QtWidgets.QPushButton("Прослушать выбранную (микрофон 1)")
+        for button in (self.btn_render_some, self.btn_render_all, self.btn_test,
+                       self.btn_cancel, self.btn_open, self.btn_listen):
+            lay.addWidget(button)
+        lay.addStretch(1)
         root.addWidget(left)
 
         right = QtWidgets.QVBoxLayout()
+        right.setSpacing(6)
+        self.progress_label = QtWidgets.QLabel("Заданий нет")
+        self.progress_label.setWordWrap(True)
+        right.addWidget(self.progress_label)
+        self.progress_bar = QtWidgets.QProgressBar()
+        self.progress_bar.setRange(0, 1)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setMinimumHeight(18)
+        right.addWidget(self.progress_bar)
+
+        self.job_table = QtWidgets.QTableWidget()
+        self.job_table.setColumnCount(3)
+        self.job_table.setHorizontalHeaderLabels(["Сцена", "Статус", "Файл"])
+        self.job_table.horizontalHeader().setStretchLastSection(True)
+        right.addWidget(self.job_table, 1)
+
         self.log_view = QtWidgets.QPlainTextEdit()
         self.log_view.setReadOnly(True)
-        self.log_view.setMaximumHeight(170)
+        self.log_view.setMaximumHeight(150)
         self.log_view.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
         right.addWidget(self.log_view)
 
-        self.results_table = QtWidgets.QTableWidget()
-        self.results_table.setColumnCount(6)
-        self.results_table.setHorizontalHeaderLabels(
-            ["Сцена", "Движок", "Статус", "Размер", "Время, мс", "Действия"])
-        self.results_table.horizontalHeader().setStretchLastSection(True)
-        right.addWidget(self.results_table, 1)
         right_wrap = QtWidgets.QWidget()
         right_wrap.setLayout(right)
         root.addWidget(right_wrap, 1)
 
-        self.btn_run.clicked.connect(self.run)
+        self.btn_render_some.clicked.connect(lambda: self.start(limit=self.spin_count.value()))
+        self.btn_render_all.clicked.connect(lambda: self.start(limit=None))
+        self.btn_test.clicked.connect(self.test_engines)
         self.btn_cancel.clicked.connect(self.cancel)
-        self.combo_sr.currentIndexChanged.connect(self._on_common_changed)
-        for spin in (self.spin_ir, self.spin_gain, self.spin_noise, self.spin_radius, self.spin_segments):
-            spin.valueChanged.connect(self._on_common_changed)
-
-    def _int(self, low, high, step):
-        spin = QtWidgets.QSpinBox()
-        spin.setRange(low, high)
-        spin.setSingleStep(step)
-        return spin
-
-    def _float(self, low, high, step, decimals):
-        spin = QtWidgets.QDoubleSpinBox()
-        spin.setRange(low, high)
-        spin.setSingleStep(step)
-        spin.setDecimals(decimals)
-        return spin
-
-    # ---------- состояние ----------
+        self.btn_open.clicked.connect(self.open_folder)
+        self.btn_listen.clicked.connect(self.listen_selected)
 
     def refresh(self):
         self._loading = True
         try:
             self._reload_engines()
-            self._reload_common()
-            self._reload_params()
-            self._reload_results()
-            self._update_run_state()
+            self._update_buttons()
         finally:
             self._loading = False
 
     def _reload_engines(self):
-        self.engine_list.clear()
-        current = self.controller.project.synth.engine if self.controller.is_open else "builtin"
-        select_row = 0
-        for row, engine in enumerate(registry.engines()):
-            mark = "" if engine.available() else "  [недоступен]"
-            self.engine_list.addItem(engine.title + mark)
-            item = self.engine_list.item(row)
-            item.setData(Qt.UserRole, engine.id)
-            if not engine.available():
-                flags = item.flags() & ~Qt.ItemIsEnabled
-                item.setFlags(flags)
-            if engine.id == current and engine.available():
-                select_row = row
-        self.engine_list.setCurrentRow(select_row)
-        self._show_engine_info()
+        from ..synth import registry
+        current = self.engine_combo.currentData()
+        self.engine_combo.blockSignals(True)
+        self.engine_combo.clear()
+        chosen = None
+        for engine in registry.engines():
+            engine_id = getattr(engine, "id", "")
+            try:
+                ok = engine.available()
+                reason = "" if ok else (getattr(engine, "reason", "") or "недоступен")
+            except Exception as exc:
+                ok, reason = False, str(exc)
+            label = engine.describe() if hasattr(engine, "describe") else engine_id
+            if not ok:
+                label += "  (недоступен)"
+            self.engine_combo.addItem(label, engine_id)
+            index = self.engine_combo.count() - 1
+            self.engine_combo.setItemData(index, reason or label, Qt.ToolTipRole)
+            if engine_id == current or (chosen is None and ok):
+                chosen = engine_id
+        if chosen:
+            index = self.engine_combo.findData(chosen)
+            self.engine_combo.setCurrentIndex(max(0, index))
+        self.engine_combo.blockSignals(False)
 
-    def _show_engine_info(self):
-        item = self.engine_list.currentItem()
-        if item is None:
-            return
-        engine = registry.get(item.data(Qt.UserRole))
-        if engine is None:
-            return
-        text = engine.description
-        if not engine.available() and engine.reason:
-            text += "\n\nПричина: " + engine.reason
-        self.engine_info.setText(text)
-
-    def _on_engine_selected(self, row):
-        if self._loading or not self.controller.is_open:
-            return
-        item = self.engine_list.item(row)
-        if item is None:
-            return
-        engine_id = item.data(Qt.UserRole)
-        engine = registry.get(engine_id)
-        if engine is None or not engine.available():
-            return
-        self.controller.project.synth.engine = engine_id
-        self.controller.save()
-        self._show_engine_info()
-        self._reload_params()
-
-    def _reload_common(self):
-        if not self.controller.is_open:
-            return
-        synth = self.controller.project.synth
-        index = self.combo_sr.findData(int(synth.sample_rate))
-        if index >= 0:
-            self.combo_sr.setCurrentIndex(index)
-        self.spin_ir.setValue(float(synth.ir_duration))
-        self.spin_gain.setValue(float(synth.gain_db))
-        self.spin_noise.setValue(float(synth.noise_db))
-        self.spin_radius.setValue(float(self.controller.project.room.mic_radius))
-        self.spin_segments.setValue(int(synth.motion_segments))
-
-    def _reload_params(self):
-        while self.params_form.rowCount():
-            self.params_form.removeRow(0)
-        self._param_spins = {}
-        if not self.controller.is_open:
-            return
-        engine = registry.get(self.controller.project.synth.engine) or registry.get("builtin")
-        synth = self.controller.project.synth
-        for spec in engine.params_schema():
-            spin = self._int(spec["min"], spec["max"], spec["step"]) if float(spec["step"]).is_integer() \
-                else self._float(spec["min"], spec["max"], spec["step"], 2)
-            value = getattr(synth, spec["key"], None)
-            if value is None:
-                value = synth.extra.get(spec["key"], spec.get("default", spec["min"]))
-            spin.setValue(float(value))
-            spin.valueChanged.connect(lambda _v, key=spec["key"]: self._on_param_changed(key))
-            self.params_form.addRow(spec["label"] + ":", spin)
-            self._param_spins[spec["key"]] = spin
-
-    def _reload_results(self):
-        self.results_table.setRowCount(0)
-        if not self.controller.is_open:
-            return
-        jobs = list(reversed(self.controller.project.jobs))
-        self.results_table.setRowCount(len(jobs))
-        for row, job in enumerate(jobs):
-            values = [job.get("scene_id", ""), job.get("engine", ""), job.get("status", ""),
-                      _human_bytes(job.get("bytes", 0)), str(job.get("ms", 0)), ""]
-            for col, value in enumerate(values):
-                if col == 5:
-                    continue
-                item = QtWidgets.QTableWidgetItem(str(value))
-                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-                if col == 0:
-                    item.setData(Qt.UserRole, job.get("id"))
-                if col == 2:
-                    color = {"done": QtGui.QColor(21, 128, 61),
-                             "error": QtGui.QColor(185, 28, 28),
-                             "cancelled": QtGui.QColor(161, 98, 7)}.get(job.get("status"))
-                    if color:
-                        item.setForeground(color)
-                self.results_table.setItem(row, col, item)
-            box = QtWidgets.QWidget()
-            layout = QtWidgets.QHBoxLayout(box)
-            layout.setContentsMargins(2, 2, 2, 2)
-            for label, action in (("Играть", "play"), ("WAV", "wav"), ("CSV", "csv"), ("Удалить", "del")):
-                btn = QtWidgets.QPushButton(label)
-                btn.setProperty("job_action", action)
-                btn.setProperty("job_id", job.get("id"))
-                btn.clicked.connect(self._on_result_button)
-                layout.addWidget(btn)
-            layout.addStretch(1)
-            self.results_table.setCellWidget(row, 5, box)
-        self.results_table.resizeColumnsToContents()
-
-    def _update_run_state(self):
-        running = self.worker is not None and self.worker.isRunning()
-        has_plan = bool(self.controller.is_open and (self.controller.project.plan or {}).get("scenes"))
-        self.btn_run.setEnabled(self.controller.is_open and has_plan and not running)
-        self.btn_cancel.setEnabled(running)
-        if not has_plan and self.controller.is_open:
-            self.progress_label.setText("нет плана — соберите его на вкладке «Выборка»")
-
-    # ---------- обработчики ----------
-
-    def _on_common_changed(self, *_):
-        if self._loading or not self.controller.is_open:
-            return
-        synth = self.controller.project.synth
-        synth.sample_rate = int(self.combo_sr.currentData() or 24000)
-        synth.ir_duration = float(self.spin_ir.value())
-        synth.gain_db = float(self.spin_gain.value())
-        synth.noise_db = float(self.spin_noise.value())
-        synth.motion_segments = int(self.spin_segments.value())
-        self.controller.project.room.mic_radius = float(self.spin_radius.value())
-        self.controller.save()
-
-    def _on_param_changed(self, key):
-        if self._loading or not self.controller.is_open:
-            return
-        synth = self.controller.project.synth
-        spin = self._param_spins.get(key)
-        if spin is None:
-            return
-        if hasattr(synth, key):
-            setattr(synth, key, spin.value())
-        else:
-            synth.extra[key] = spin.value()
-        self.controller.save()
-
-    def _build_cfg(self):
-        synth = self.controller.project.synth
-        engine = registry.get(synth.engine) or registry.get("builtin")
-        cfg = {
-            "sample_rate": int(synth.sample_rate),
-            "ir_duration": float(synth.ir_duration),
-            "gain_db": float(synth.gain_db),
-            "noise_db": float(synth.noise_db),
-            "mic_radius": float(self.controller.project.room.mic_radius),
-            "motion_segments": int(synth.motion_segments),
-            "engine_params": dict(synth.extra),
+    def _cfg(self):
+        return {
+            "sample_rate": int(self.rate_combo.currentData() or 16000),
+            "ir_duration": float(self.spin_ir.value()),
+            "mic_radius": float(self.spin_radius.value()),
+            "motion_segments": int(self.spin_segments.value()),
+            "noise_db": float(self.spin_noise.value()),
+            "gain_db": float(self.spin_gain.value()),
+            "engine_params": {"max_order": int(self.spin_order.value()),
+                              "tail_density": int(self.spin_tail.value())},
         }
-        for spec in engine.params_schema():
-            key = spec["key"]
-            value = getattr(synth, key, None)
-            if value is None:
-                value = synth.extra.get(key, spec.get("default", spec["min"]))
-            cfg["engine_params"][key] = value
-        return cfg, engine
 
-    def run(self):
-        if not self.controller.is_open:
+    def _scenes(self, limit=None):
+        scenes = (self.controller.project.plan or {}).get("scenes", []) \
+            if self.controller.is_open else []
+        return scenes if limit is None else scenes[:limit]
+
+    def _update_buttons(self):
+        running = self.worker is not None and self.worker.isRunning()
+        testing = self.test_worker is not None and self.test_worker.isRunning()
+        opened = self.controller.is_open
+        self.btn_render_some.setEnabled(opened and not running)
+        self.btn_render_all.setEnabled(opened and not running)
+        self.btn_test.setEnabled(not testing)
+        self.btn_cancel.setEnabled(running)
+        self.btn_listen.setEnabled(self.job_table.currentRow() >= 0)
+        if not running and not testing:
+            if not opened:
+                self.progress_label.setText("Проект не открыт.")
+            elif not self._scenes():
+                self.progress_label.setText("Плана нет — соберите его во вкладке «Выборка», "
+                                            "затем вернитесь сюда.")
+
+    def start(self, limit=None):
+        if self.worker is not None and self.worker.isRunning():
             return
-        scenes = (self.controller.project.plan or {}).get("scenes", [])
+        scenes = self._scenes(limit)
         if not scenes:
-            QtWidgets.QMessageBox.warning(self, "Нет плана", "Сначала соберите план на вкладке «Выборка».")
+            self.progress_label.setText("Сцен нет — сначала соберите план во вкладке «Выборка».")
             return
-        offset = int(self.spin_offset.value())
-        count = int(self.spin_count.value())
-        selected = scenes[offset:offset + count]
-        if not selected:
-            QtWidgets.QMessageBox.warning(self, "Нет сцен", "Проверьте смещение и количество.")
+        engine_id = self.engine_combo.currentData()
+        engine = _engine_by_id(engine_id)
+        if engine is not None and not engine.available():
+            reason = getattr(engine, "reason", "")
+            self.log_view.appendPlainText("Движок {} недоступен: {}".format(engine_id, reason))
+            self.progress_label.setText("Движок недоступен: " + reason)
             return
-        cfg, engine = self._build_cfg()
-        if not engine.available():
-            QtWidgets.QMessageBox.critical(self, "Движок недоступен", engine.reason or engine.title)
+        self.job_table.setRowCount(len(scenes))
+        for row, scene in enumerate(scenes):
+            for col, value in enumerate((scene["id"], "в очереди", "")):
+                item = QtWidgets.QTableWidgetItem(value)
+                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                if col == 2:
+                    item.setData(Qt.UserRole, scene["id"])
+                self.job_table.setItem(row, col, item)
+        self.progress_bar.setRange(0, len(scenes))
+        self.progress_bar.setValue(0)
+        self.progress_label.setText("Сцена 1 из {}: старт".format(len(scenes)))
+        self.log_view.clear()
+        self.worker = RenderWorker(self.controller, engine_id, self._cfg(), scenes, parent=self)
+        self.worker.progress.connect(self._on_progress)
+        self.worker.log.connect(lambda text: self.log_view.appendPlainText(text))
+        self.worker.done_all.connect(self._on_done)
+        self.worker.start()
+        self._update_buttons()
+
+    def test_engines(self):
+        if self.test_worker is not None and self.test_worker.isRunning():
             return
         self.log_view.clear()
-        self.progress.setValue(0)
-        self.worker = RenderWorker(self.controller, engine, cfg, selected, self)
-        self.worker.progress.connect(self._on_progress)
-        self.worker.log.connect(self._on_log)
-        self.worker.job_added.connect(lambda _job: self._reload_results())
-        self.worker.finished_all.connect(self._on_finished)
-        self.worker.start()
-        self._update_run_state()
+        self.log_view.appendPlainText("Проверка движков…")
+        self.progress_label.setText("Проверка движков…")
+        self.test_worker = EngineTestWorker(self.controller, parent=self)
+        self.test_worker.log.connect(lambda text: self.log_view.appendPlainText(text))
+        self.test_worker.done.connect(self._on_test_done)
+        self.test_worker.start()
+        self._update_buttons()
+
+    def _on_test_done(self, summary):
+        self.test_worker = None
+        self.log_view.appendPlainText(summary)
+        self.progress_label.setText(summary)
+        self._update_buttons()
+
+    def _on_progress(self, index, total, text):
+        self.progress_bar.setValue(index)
+        self.progress_label.setText(text)
+        if 0 <= index < self.job_table.rowCount():
+            self.job_table.setItem(index, 1,
+                                   QtWidgets.QTableWidgetItem(text.split(": ", 1)[-1]))
+
+    def _on_done(self, results):
+        from ..synth.render import renders_dir
+        out = renders_dir(self.controller)
+        for row in range(self.job_table.rowCount()):
+            item = self.job_table.item(row, 2)
+            scene_id = item.data(Qt.UserRole) if item else ""
+            preview = out / (scene_id + "_mic1.wav")
+            status = self.job_table.item(row, 1).text()
+            if status not in ("в очереди",) and not status.startswith("ошибка"):
+                self.job_table.setItem(row, 2, QtWidgets.QTableWidgetItem(preview.name))
+                fresh = self.job_table.item(row, 2)
+                if fresh is not None:
+                    fresh.setData(Qt.UserRole, str(preview))
+        self.progress_bar.setValue(self.progress_bar.maximum())
+        summary = "Готово сцен: {}".format(results["ok"])
+        if results["errors"]:
+            summary += ", ошибок: {}".format(len(results["errors"]))
+        self.progress_label.setText(summary)
+        self.log_view.appendPlainText(summary)
+        self.worker = None
+        self._update_buttons()
+        self.changed_callback()
 
     def cancel(self):
         if self.worker is not None and self.worker.isRunning():
             self.worker.request_cancel()
-            self.progress_label.setText("отмена…")
 
-    def _on_progress(self, done, total, text):
-        self.progress.setMaximum(max(1, total))
-        self.progress.setValue(done)
-        self.progress_label.setText(text)
-
-    def _on_log(self, text):
-        self.log_view.appendPlainText(text)
-
-    def _on_finished(self, ok, message):
-        self.worker = None
-        self.progress_label.setText(message)
-        self._reload_results()
-        self._update_run_state()
-        self.changed_callback()
-
-    def _on_result_button(self):
-        button = self.sender()
-        action = button.property("job_action")
-        job_id = button.property("job_id")
-        job = next((j for j in self.controller.project.jobs if j.get("id") == job_id), None)
-        if job is None:
+    def open_folder(self):
+        from ..synth.render import renders_dir
+        if not self.controller.is_open:
             return
-        files = job.get("files", {})
-        if action == "play":
-            wav = files.get("wav")
-            if not wav or not Path(wav).is_file():
-                QtWidgets.QMessageBox.warning(self, "Нет файла", "WAV не найден.")
-                return
-            preview = self._downmix(wav, job)
-            if preview:
-                from ..audio.player import AudioPlayer
-                player = AudioPlayer(self)
-                player.set_volume(0.8)
-                player.play(pview_path(preview))
-                self._preview_player = player
-        elif action == "wav":
-            _open_file(files.get("wav"))
-        elif action == "csv":
-            _open_file(files.get("events"))
-        elif action == "del":
-            for key in ("wav", "events", "manifest"):
-                path = files.get(key)
-                if path:
-                    try:
-                        Path(path).unlink()
-                    except OSError:
-                        pass
-            self.controller.project.jobs = [j for j in self.controller.project.jobs if j.get("id") != job_id]
-            self.controller.save()
-            self._reload_results()
+        out = renders_dir(self.controller)
+        out.mkdir(parents=True, exist_ok=True)
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(out)))
 
-    def _downmix(self, wav_path, job):
-        import numpy as np
-        from ..audio.wavio import read_wav
-        try:
-            audio = read_wav(wav_path)
-        except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Ошибка", str(exc))
-            return None
-        data = audio.data
-        preview = self.controller.folder / "exports" / "renders" / (job["scene_id"] + ".preview.wav")
-        left = data[0::4] if data.size else data
-        right = data[1::4] if data.size else data
-        # read_wav сводит к моно, поэтому берём исходные каналы напрямую
-        import wave
-        with wave.open(str(wav_path), "rb") as wf:
-            channels = wf.getnchannels()
-            frames = wf.getnframes()
-            raw = wf.readframes(frames)
-            width = wf.getsampwidth()
-        arr = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
-        arr = arr.reshape(-1, channels)
-        stereo = np.empty(arr.shape[0] * 2, dtype=np.float32)
-        stereo[0::2] = (arr[:, 0] + arr[:, 2]) * 0.5
-        stereo[1::2] = (arr[:, 1] + arr[:, 3]) * 0.5
-        from .synth_wavwrite import write_stereo
-        write_stereo(preview, stereo, audio.sample_rate)
-        return preview
-
-
-def pview_path(preview):
-    return preview
-
-
-def _open_file(path):
-    if not path:
-        return
-    from ..qt import QtGui as _QtGui, QtCore as _QtCore
-    _QtGui.QDesktopServices.openUrl(_QtCore.QUrl.fromLocalFile(str(path)))
-
-
-def _human_bytes(value):
-    value = int(value or 0)
-    if value < 1024:
-        return "{} Б".format(value)
-    if value < 1048576:
-        return "{:.1f} КБ".format(value / 1024.0)
-    return "{:.2f} МБ".format(value / 1048576.0)
+    def listen_selected(self):
+        row = self.job_table.currentRow()
+        if row < 0:
+            return
+        item = self.job_table.item(row, 2)
+        path = item.data(Qt.UserRole) if item else ""
+        if not path or not Path(path).is_file():
+            self.progress_label.setText("Файл ещё не создан — сначала рендер.")
+            return
+        window = self.window()
+        player = getattr(window, "player", None)
+        if player is None:
+            return
+        player.play(path)

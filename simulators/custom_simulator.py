@@ -52,14 +52,11 @@ class CustomRayTracingSimulator(AcousticSimulator):
             absorption=room_config.absorption
         )
 
-        print(f"🏗️ Room: {x}x{y}x{z}, патчи: {self.room.get_total_patches()}")
-
         # Берём первый микрофон (центр тетраэдра)
         mic_pos_np = mic_array.positions[0]
         self.mic_position = Vector3(float(mic_pos_np[0]), float(mic_pos_np[1]), float(mic_pos_np[2]))
 
         # Предподсчёт
-        print(f"⏳ Предподсчёт (energy_threshold={energy_threshold})...")
         precomputer = Precomputer(
             room=self.room,
             mic_position=self.mic_position,
@@ -69,8 +66,6 @@ class CustomRayTracingSimulator(AcousticSimulator):
 
         # Онлайн трассировщик
         self.tracer = OnlineTracer(self.room, self.table, self.mic_position)
-
-        print(f"✅ Симулятор готов. Уникальных пар: {self.table.get_stats()['unique_pairs']}")
 
     def simulate(self, trajectory: SourceTrajectory, max_order: int = 15, **kwargs) -> List[np.ndarray]:
         """

@@ -1,10 +1,26 @@
 # -*- coding: utf-8 -*-
-"""Вкладка «Записи и разметка»: WAV, волна, полоса разметки, таблица отметок."""
+"""Записи и разметка: чистый верх, один ползунок, отложенная склейка, жесты."""
 
-from ..qt import QtWidgets, QtGui, Qt, QtCore, Signal, QShortcut
+from pathlib import Path
+
+from ..qt import QtWidgets, QtGui, Qt, QtCore, QShortcut
 from ..audio.wavio import read_wav, WavReadError
 from ..audio.segment import energy_intervals
+from ..io import sidecar, originals
+from . import theme
+from .mapping import MappingDialog
 from .waveform import WaveformView, class_color, HAVE_PYQTGRAPH
+from .lanes import LaneStack, LANE_H
+
+WAV_SUFFIXES = {".wav", ".wave"}
+UNRESOLVED = "__unresolved__"
+
+
+def _exec_menu(menu):
+    if hasattr(menu, "exec"):
+        menu.exec(QtGui.QCursor.pos())
+    else:
+        menu.exec_(QtGui.QCursor.pos())
 
 
 def _editing_focus():
@@ -14,584 +30,765 @@ def _editing_focus():
                                QtWidgets.QComboBox))
 
 
-class MarkingLane(QtWidgets.QWidget):
-    blockClicked = Signal(str)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedHeight(40)
-        self._items = []
-        self._duration = 0.0
-        self._selected = None
-        self._playhead = 0.0
-
-    def set_data(self, items, duration):
-        self._items = items
-        self._duration = float(duration or 0.0)
-        self.update()
-
-    def set_selected(self, identifier):
-        self._selected = identifier
-        self.update()
-
-    def set_playhead(self, seconds):
-        self._playhead = float(seconds)
-        self.update()
-
-    def _x(self, t):
-        if self._duration <= 0:
-            return 0
-        return int(t / self._duration * self.width())
-
-    def paintEvent(self, event):
-        painter = QtGui.QPainter(self)
-        painter.setRenderHint(QtGui.QPainter.Antialiasing)
-        painter.fillRect(self.rect(), QtGui.QColor(245, 245, 247))
-        painter.setPen(QtGui.QPen(QtGui.QColor(210, 210, 216), 1))
-        painter.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
-        if self._duration <= 0:
-            painter.end()
-            return
-        for item in self._items:
-            x0 = self._x(item["onset"])
-            x1 = max(x0 + 2, self._x(item["offset"]))
-            color = QtGui.QColor(item["color"])
-            rect = QtCore.QRect(x0, 6, x1 - x0, self.height() - 14)
-            painter.setBrush(QtGui.QBrush(color.lighter(130) if item["id"] == self._selected else color))
-            painter.setPen(QtGui.QPen(color.darker(140), 2 if item["id"] == self._selected else 1))
-            painter.drawRoundedRect(rect, 4, 4)
-            if rect.width() > 46:
-                painter.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255), 1))
-                painter.drawText(rect, Qt.AlignCenter, item["label"])
-        px = self._x(self._playhead)
-        painter.setPen(QtGui.QPen(QtGui.QColor(185, 28, 28), 2))
-        painter.drawLine(px, 0, px, self.height())
-        painter.end()
-
-    def mousePressEvent(self, event):
-        if self._duration <= 0:
-            return
-        t = event.position().x() / max(1, self.width()) * self._duration
-        for item in reversed(self._items):
-            if item["onset"] <= t <= item["offset"]:
-                self.blockClicked.emit(item["id"])
-                return
-        super().mousePressEvent(event)
-
-
 class MarkingTab(QtWidgets.QWidget):
-    COLUMNS = ["Начало, с", "Конец, с", "Длит., с", "Представитель", "Увер.", "Источник", "Заметка"]
-
     def __init__(self, controller, player, changed_callback, parent=None):
         super().__init__(parent)
         self.controller = controller
         self.player = player
         self.changed_callback = changed_callback
         self._loading = False
-        self._syncing = False
         self._audio = None
         self._audio_key = None
         self._recording_id = None
+        self._selected_mark = None
         self._playhead = 0.0
         self._scroll_guard = False
+        self._clipboard = None
+        self._was_playing = False
+        self.setAcceptDrops(True)
         self._build_ui()
         self._build_shortcuts()
         self.player.positionChanged.connect(self._on_position)
         self.player.playingChanged.connect(lambda *_: self._update_controls())
-        self.player.errorOccurred.connect(lambda text: self.hint.setText("Звук: " + text))
+        self.player.errorOccurred.connect(lambda text: self._say("Звук: " + text))
         self.refresh()
+
+    # ---------- интерфейс ----------
 
     def _build_ui(self):
         root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(2, 6, 6, 6)
+        root.setSpacing(4)
 
-        top = QtWidgets.QHBoxLayout()
-        top.addWidget(QtWidgets.QLabel("Запись:"))
-        self.recording_combo = QtWidgets.QComboBox()
-        self.recording_combo.setMinimumWidth(260)
-        top.addWidget(self.recording_combo)
+        splitter = QtWidgets.QSplitter(Qt.Vertical)
+        splitter.setChildrenCollapsible(False)
+        root.addWidget(splitter, 1)
+
+        top = QtWidgets.QWidget()
+        top_layout = QtWidgets.QHBoxLayout(top)
+        top_layout.setContentsMargins(0, 0, 0, 0)
+
+        files_panel = QtWidgets.QWidget()
+        files_panel.setFixedWidth(268)
+        files_layout = QtWidgets.QVBoxLayout(files_panel)
+        files_layout.setContentsMargins(0, 0, 10, 0)
+        col_title = QtWidgets.QLabel("Наборы")
+        col_title.setProperty("role", "title")
+        files_layout.addWidget(col_title)
+        self.collections_list = QtWidgets.QListWidget()
+        self.collections_list.setMaximumHeight(118)
+        self.collections_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        files_layout.addWidget(self.collections_list)
+        col_buttons = QtWidgets.QHBoxLayout()
+        self.btn_add_collection = QtWidgets.QPushButton("Папку…")
+        self.btn_relink_collection = QtWidgets.QPushButton("Перепривязать")
+        col_buttons.addWidget(self.btn_add_collection)
+        col_buttons.addWidget(self.btn_relink_collection)
+        files_layout.addLayout(col_buttons)
+
+        title = QtWidgets.QLabel("Записи")
+        title.setProperty("role", "title")
+        files_layout.addWidget(title)
+        self.recordings_list = QtWidgets.QListWidget()
+        self.recordings_list.setUniformItemSizes(True)
+        self.recordings_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.recordings_list.setAcceptDrops(False)
+        files_layout.addWidget(self.recordings_list, 1)
         self.btn_add_wav = QtWidgets.QPushButton("Добавить WAV…")
-        self.btn_del_rec = QtWidgets.QPushButton("Удалить запись")
-        top.addWidget(self.btn_add_wav)
-        top.addWidget(self.btn_del_rec)
-        top.addWidget(QtWidgets.QLabel("Представитель:"))
-        self.rep_combo = QtWidgets.QComboBox()
-        self.rep_combo.setMinimumWidth(220)
-        top.addWidget(self.rep_combo)
-        top.addStretch(1)
-        root.addLayout(top)
+        self.btn_add_folder = QtWidgets.QPushButton("Добавить папку…")
+        self.copy_check = QtWidgets.QCheckBox("копировать в assets")
+        files_layout.addWidget(self.btn_add_wav)
+        files_layout.addWidget(self.btn_add_folder)
+        files_layout.addWidget(self.copy_check)
+        top_layout.addWidget(files_panel)
 
-        self.info_label = QtWidgets.QLabel("")
-        self.info_label.setWordWrap(True)
-        root.addWidget(self.info_label)
+        wave_panel = QtWidgets.QWidget()
+        wave_layout = QtWidgets.QVBoxLayout(wave_panel)
+        wave_layout.setContentsMargins(4, 0, 0, 0)
+        wave_layout.setSpacing(3)
+
+        self.info_label = QtWidgets.QLabel("Нет записей")
+        self.info_label.setProperty("role", "title")
+        wave_layout.addWidget(self.info_label)
 
         transport = QtWidgets.QHBoxLayout()
-        self.btn_play = QtWidgets.QPushButton("Играть")
-        self.btn_stop = QtWidgets.QPushButton("Стоп")
-        self.btn_play_region = QtWidgets.QPushButton("Играть отметку")
-        self.loop_check = QtWidgets.QCheckBox("Зациклить")
+        self.btn_play = QtWidgets.QPushButton("▶")
+        self.btn_play.setFixedWidth(38)
+        self.btn_stop = QtWidgets.QPushButton("■")
+        self.btn_stop.setFixedWidth(38)
+        self.loop_check = QtWidgets.QCheckBox("цикл")
         self.time_label = QtWidgets.QLabel("0.000 / 0.000 с")
-        self.time_label.setMinimumWidth(150)
-        self.btn_undo = QtWidgets.QPushButton("Отменить")
-        self.btn_redo = QtWidgets.QPushButton("Повторить")
-        self.btn_add_mark = QtWidgets.QPushButton("Добавить отметку")
-        self.btn_del_mark = QtWidgets.QPushButton("Удалить отметку")
-        for widget in (self.btn_play, self.btn_stop, self.btn_play_region, self.loop_check,
-                       self.time_label, self.btn_undo, self.btn_redo,
-                       self.btn_add_mark, self.btn_del_mark):
-            transport.addWidget(widget)
-        transport.addStretch(1)
-        root.addLayout(transport)
-
-        viewbar = QtWidgets.QHBoxLayout()
+        self.time_label.setMinimumWidth(140)
+        self.btn_undo = QtWidgets.QPushButton("↶")
+        self.btn_undo.setFixedWidth(34)
+        self.btn_redo = QtWidgets.QPushButton("↷")
+        self.btn_redo.setFixedWidth(34)
         self.btn_fit = QtWidgets.QPushButton("Вписать")
-        self.btn_zoom_in = QtWidgets.QPushButton("Приблизить")
-        self.btn_zoom_out = QtWidgets.QPushButton("Отдалить")
-        self.draw_check = QtWidgets.QCheckBox("Рисовать мышью")
-        self.snap_check = QtWidgets.QCheckBox("Привязка")
+        self.snap_check = QtWidgets.QCheckBox("привязка")
         self.snap_spin = QtWidgets.QDoubleSpinBox()
         self.snap_spin.setRange(0.001, 1.0)
         self.snap_spin.setDecimals(3)
         self.snap_spin.setValue(0.010)
         self.snap_spin.setSuffix(" с")
-        for widget in (self.btn_fit, self.btn_zoom_in, self.btn_zoom_out,
-                       self.draw_check, self.snap_check, self.snap_spin):
-            viewbar.addWidget(widget)
+        for widget in (self.btn_play, self.btn_stop, self.loop_check, self.time_label,
+                       self.btn_undo, self.btn_redo, self.btn_fit,
+                       self.snap_check, self.snap_spin):
+            transport.addWidget(widget)
+        transport.addStretch(1)
         self.backend_label = QtWidgets.QLabel("")
-        viewbar.addWidget(self.backend_label)
-        viewbar.addStretch(1)
-        root.addLayout(viewbar)
+        self.backend_label.setProperty("role", "muted")
+        transport.addWidget(self.backend_label)
+        wave_layout.addLayout(transport)
 
         self.wave = WaveformView()
-        root.addWidget(self.wave, 1)
-        self.lane = MarkingLane()
-        root.addWidget(self.lane)
+        wave_layout.addWidget(self.wave, 1)
+        top_layout.addWidget(wave_panel, 1)
+        splitter.addWidget(top)
+
+        bottom = QtWidgets.QWidget()
+        bottom_layout = QtWidgets.QVBoxLayout(bottom)
+        bottom_layout.setContentsMargins(0, 6, 0, 0)
+        bottom_layout.setSpacing(3)
+
+        sources_bar = QtWidgets.QHBoxLayout()
+        sources_title = QtWidgets.QLabel("Источники")
+        sources_title.setProperty("role", "title")
+        sources_bar.addWidget(sources_title)
+        self.sources_count = QtWidgets.QLabel("0")
+        self.sources_count.setProperty("role", "muted")
+        sources_bar.addWidget(self.sources_count)
+        self.search_edit = QtWidgets.QLineEdit()
+        self.search_edit.setPlaceholderText("Поиск источника…")
+        self.search_edit.setMaximumWidth(230)
+        sources_bar.addWidget(self.search_edit)
+        self.only_marked = QtWidgets.QCheckBox("только с разметкой")
+        sources_bar.addWidget(self.only_marked)
+        self.btn_pending = QtWidgets.QPushButton("Метки без класса")
+        self.btn_pending.setVisible(False)
+        sources_bar.addWidget(self.btn_pending)
+        self.btn_collapse = QtWidgets.QToolButton()
+        self.btn_collapse.setText("Свернуть все")
+        self.btn_collapse.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        sources_bar.addWidget(self.btn_collapse)
+        sources_bar.addStretch(1)
+        bottom_layout.addLayout(sources_bar)
+
+        self.lanes = LaneStack()
+        self.lane_area = QtWidgets.QScrollArea()
+        self.lane_area.setWidgetResizable(True)
+        self.lane_area.setWidget(self.lanes)
+        self.lane_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.lane_area.setMinimumHeight(132)
+        bottom_layout.addWidget(self.lane_area, 1)
+
+        self.edit_row = QtWidgets.QWidget()
+        edit_layout = QtWidgets.QHBoxLayout(self.edit_row)
+        edit_layout.setContentsMargins(0, 0, 0, 0)
+        self.sel_label = QtWidgets.QLabel("")
+        self.sel_label.setMinimumWidth(190)
+        edit_layout.addWidget(self.sel_label)
+        edit_layout.addWidget(QtWidgets.QLabel("начало"))
+        self.spin_onset = QtWidgets.QDoubleSpinBox()
+        self.spin_onset.setRange(0.0, 36000.0)
+        self.spin_onset.setDecimals(3)
+        self.spin_onset.setSingleStep(0.01)
+        edit_layout.addWidget(self.spin_onset)
+        edit_layout.addWidget(QtWidgets.QLabel("конец"))
+        self.spin_offset = QtWidgets.QDoubleSpinBox()
+        self.spin_offset.setRange(0.0, 36000.0)
+        self.spin_offset.setDecimals(3)
+        self.spin_offset.setSingleStep(0.01)
+        edit_layout.addWidget(self.spin_offset)
+        self.duration_label = QtWidgets.QLabel("")
+        self.duration_label.setProperty("role", "muted")
+        edit_layout.addWidget(self.duration_label)
+        edit_layout.addStretch(1)
+        bottom_layout.addWidget(self.edit_row)
+
+        splitter.addWidget(bottom)
+        splitter.setSizes([330, 300])
+
         self.scroll = QtWidgets.QScrollBar(Qt.Horizontal)
+        self.scroll.setFixedHeight(14)
         root.addWidget(self.scroll)
 
-        auto = QtWidgets.QHBoxLayout()
-        auto.addWidget(QtWidgets.QLabel("Авто-разметка для текущего представителя: порог"))
-        self.threshold_spin = QtWidgets.QDoubleSpinBox()
-        self.threshold_spin.setRange(0.005, 0.90)
-        self.threshold_spin.setDecimals(3)
-        self.threshold_spin.setValue(0.060)
-        auto.addWidget(self.threshold_spin)
-        auto.addWidget(QtWidgets.QLabel("мин. длит."))
-        self.min_dur_spin = QtWidgets.QDoubleSpinBox()
-        self.min_dur_spin.setRange(0.02, 5.0)
-        self.min_dur_spin.setDecimals(2)
-        self.min_dur_spin.setValue(0.12)
-        self.min_dur_spin.setSuffix(" с")
-        auto.addWidget(self.min_dur_spin)
-        auto.addWidget(QtWidgets.QLabel("мин. пауза"))
-        self.min_gap_spin = QtWidgets.QDoubleSpinBox()
-        self.min_gap_spin.setRange(0.0, 3.0)
-        self.min_gap_spin.setDecimals(2)
-        self.min_gap_spin.setValue(0.10)
-        self.min_gap_spin.setSuffix(" с")
-        auto.addWidget(self.min_gap_spin)
-        self.replace_check = QtWidgets.QCheckBox("заменить разметку представителя в записи")
-        auto.addWidget(self.replace_check)
-        self.btn_auto = QtWidgets.QPushButton("Найти интервалы")
-        self.btn_clear = QtWidgets.QPushButton("Очистить разметку записи")
-        auto.addWidget(self.btn_auto)
-        auto.addWidget(self.btn_clear)
-        auto.addStretch(1)
-        root.addLayout(auto)
+        self.status = QtWidgets.QLabel("")
+        self.status.setProperty("role", "muted")
+        root.addWidget(self.status)
 
-        self.table = QtWidgets.QTableWidget()
-        self.table.setColumnCount(len(self.COLUMNS))
-        self.table.setHorizontalHeaderLabels(self.COLUMNS)
-        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-        self.table.setMinimumHeight(160)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        root.addWidget(self.table)
-
-        self.hint = QtWidgets.QLabel("")
-        self.hint.setWordWrap(True)
-        root.addWidget(self.hint)
-
-        self.recording_combo.currentIndexChanged.connect(self._on_recording_changed)
+        self.recordings_list.currentItemChanged.connect(self._on_recording_selected)
+        self.recordings_list.customContextMenuRequested.connect(self._recordings_menu)
+        self.collections_list.currentItemChanged.connect(lambda *_: self._reload_recordings())
+        self.collections_list.customContextMenuRequested.connect(self._collections_menu)
+        self.btn_add_collection.clicked.connect(self.add_collection_folder)
+        self.btn_relink_collection.clicked.connect(self.relink_collection)
+        self.btn_pending.clicked.connect(self.open_mapping)
+        self.btn_collapse.clicked.connect(self._toggle_all_groups)
         self.btn_add_wav.clicked.connect(self.add_wav)
-        self.btn_del_rec.clicked.connect(self.delete_recording)
-        self.btn_play.clicked.connect(self.play_from_playhead)
+        self.btn_add_folder.clicked.connect(self.add_folder)
+        self.btn_play.clicked.connect(self.play_selection)
         self.btn_stop.clicked.connect(self.player.stop)
-        self.btn_play_region.clicked.connect(self.play_marking)
         self.btn_undo.clicked.connect(self.undo)
         self.btn_redo.clicked.connect(self.redo)
-        self.btn_add_mark.clicked.connect(self.add_marking)
-        self.btn_del_mark.clicked.connect(self.delete_selected)
         self.btn_fit.clicked.connect(lambda: self.wave.fit())
-        self.btn_zoom_in.clicked.connect(lambda: self.wave.zoom(0.6))
-        self.btn_zoom_out.clicked.connect(lambda: self.wave.zoom(1.6))
-        self.draw_check.toggled.connect(self.wave.set_draw_mode)
         self.snap_check.toggled.connect(self._apply_snap)
         self.snap_spin.valueChanged.connect(self._apply_snap)
-        self.btn_auto.clicked.connect(self.auto_markings)
-        self.btn_clear.clicked.connect(self.clear_markings)
-        self.lane.blockClicked.connect(self._on_lane_clicked)
+        self.spin_onset.valueChanged.connect(lambda v: self._edit_time("onset", v))
+        self.spin_offset.valueChanged.connect(lambda v: self._edit_time("offset", v))
+        self.search_edit.textChanged.connect(lambda *_: self._reload_lanes())
+        self.only_marked.toggled.connect(lambda *_: self._reload_lanes())
+        self.scroll.valueChanged.connect(self._on_scroll)
 
-        self.table.itemChanged.connect(self._on_item_changed)
-        self.table.itemSelectionChanged.connect(self._on_table_selection)
-        self.table.itemDoubleClicked.connect(self._on_table_double_click)
-
-        self.wave.regionChanged.connect(self._on_region_changed)
-        self.wave.regionSelected.connect(self._on_region_selected)
-        self.wave.regionDrawn.connect(self._on_region_drawn)
+        self.wave.selectionChanged.connect(self.lanes.set_selection)
         self.wave.seekRequested.connect(self._on_seek)
         self.wave.viewChanged.connect(self._on_view_changed)
-        self.scroll.valueChanged.connect(self._on_scroll)
-        self.snap_check.setChecked(True)
-        self._apply_snap()
+        self.wave.createRequested.connect(self._create_fragment)
+        self.wave.assignRequested.connect(self._assign_first_source)
+        self.wave.markingActivated.connect(self._on_mark_activated)
+        self.wave.markingSelected.connect(self._on_mark_selected)
+        self.wave.markingEdited.connect(self._on_wave_edited)
+        self.wave.focusCleared.connect(self._on_focus_cleared)
+        self.wave.contextRequested.connect(self._wave_menu)
+        self.wave.scrubStarted.connect(self._on_scrub_start)
+        self.wave.scrubMoved.connect(self._on_scrub_move)
+        self.wave.scrubFinished.connect(self._on_scrub_end)
+
+        self.lanes.markingCreated.connect(self._on_mark_created)
+        self.lanes.markingChanged.connect(self._on_mark_changed)
+        self.lanes.markingCopied.connect(self._on_mark_copied)
+        self.lanes.markingSelected.connect(self._on_mark_selected)
+        self.lanes.markingActivated.connect(self._on_mark_activated)
+        self.lanes.laneClicked.connect(self._on_lane_clicked)
+        self.lanes.activeChanged.connect(self._on_active_changed)
+        self.lanes.panDelta.connect(self.wave.shift_view)
+        self.lanes.zoomRequested.connect(lambda factor: self.wave.zoom(factor))
+        self.lanes.contextRequested.connect(self._lane_menu)
+        self.lanes.groupToggled.connect(lambda *_: self._update_collapse_button())
 
     def _build_shortcuts(self):
+        """Ctrl+Z / Ctrl+Y / Ctrl+O принадлежат главному окну — здесь их нет."""
         def bind(sequence, handler):
             shortcut = QShortcut(QtGui.QKeySequence(sequence), self)
             shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             shortcut.activated.connect(handler)
 
-        bind("Space", lambda: None if _editing_focus() else self.play_from_playhead())
+        bind("Space", lambda: None if _editing_focus() else self.play_selection())
         bind("P", lambda: None if _editing_focus() else self.play_marking())
-        bind("Delete", lambda: None if _editing_focus() else self.delete_selected())
-        bind("Ctrl+Z", self.undo)
-        bind("Ctrl+Y", self.redo)
+        bind("Delete", lambda: None if _editing_focus() else self.delete_marking())
+        bind("Return", lambda: None if _editing_focus() else self.create_from_selection())
+        bind("Enter", lambda: None if _editing_focus() else self.create_from_selection())
+        bind("Ctrl+A", lambda: None if _editing_focus() else self.wave.select_all())
+        bind("Ctrl+D", lambda: None if _editing_focus() else self.duplicate_marking())
+        bind("Ctrl+C", lambda: None if _editing_focus() else self.copy_marking())
+        bind("Ctrl+V", lambda: None if _editing_focus() else self.paste_marking())
+        bind("Ctrl+I", self.add_wav)
+        bind("Ctrl+Shift+I", self.add_folder)
         bind("F", lambda: self.wave.fit())
-        bind("Right", lambda: self._select_step(1))
-        bind("Left", lambda: self._select_step(-1))
+        bind("+", lambda: self.wave.zoom(0.6))
+        bind("=", lambda: self.wave.zoom(0.6))
+        bind("-", lambda: self.wave.zoom(1.6))
+        bind("Esc", self._escape)
         bind("Shift+Right", lambda: self._nudge(0.01))
         bind("Shift+Left", lambda: self._nudge(-0.01))
+        bind("Alt+Right", lambda: self._pan(0.25))
+        bind("Alt+Left", lambda: self._pan(-0.25))
+        bind("Alt+Down", lambda: self._step_source(1))
+        bind("Alt+Up", lambda: self._step_source(-1))
 
-    # ---------- данные ----------
+    # ---------- служебное ----------
+
+    def _say(self, text):
+        self.status.setText(text)
+        window = self.window()
+        if window is not None and hasattr(window, "statusBar"):
+            window.statusBar().showMessage(text, 5000)
+
+    def _trigger_window(self, action_name):
+        window = self.window()
+        action = getattr(window, action_name, None)
+        if action is not None and hasattr(action, "trigger"):
+            action.trigger()
+            return True
+        return False
 
     def _recording(self):
         if not self.controller.is_open or not self._recording_id:
             return None
         return self.controller.project.find_recording(self._recording_id)
 
-    def _markings(self):
-        if not self._recording():
-            return []
-        return self.controller.project.markings_of(self._recording_id)
+    def _marks(self):
+        rec = self._recording()
+        return [] if rec is None else self.controller.project.markings_of(rec.id)
 
-    def _selected_ids(self):
-        ids = []
-        for item in self.table.selectedItems():
-            if item.column() == 0:
-                value = item.data(Qt.UserRole)
-                if value and value not in ids:
-                    ids.append(value)
-        return ids
+    def _representatives(self):
+        if not self.controller.is_open:
+            return []
+        project = self.controller.project
+
+        def order(rep):
+            cls = project.find_class(rep.class_id) if rep.class_id else None
+            return (0 if cls is not None else 1,
+                    (cls.name if cls else "").lower(),
+                    rep.name.lower())
+
+        return sorted(project.representatives, key=order)
+
+    def _first_source(self):
+        reps = self._representatives()
+        return reps[0].id if reps else None
+
+    def _settle(self, mark_id=None):
+        rec = self._recording()
+        if rec is None:
+            return
+        rep_id = None
+        if mark_id:
+            mark = self.controller.project.find_marking(mark_id)
+            rep_id = mark.representative_id if mark else None
+        removed = self.controller.settle_markings(rec.id, rep_id)
+        if removed:
+            self.changed_callback()
+            self._say("Склеено фрагментов: {}".format(removed))
+
+    def _focus_on(self, mark_id):
+        previous = self._selected_mark
+        if previous and previous != mark_id:
+            self._settle(previous)
+        self._selected_mark = mark_id
+        self.wave.set_focus(mark_id)
+        self.lanes.set_selected(mark_id)
+        self._reload_selection_row()
+        self._update_controls()
 
     def refresh(self):
         self._loading = True
         try:
-            self._reload_combos()
-            self._load_audio_if_needed()
-            self._reload_table()
-            self._reload_visual()
+            self._reload_collections()
+            self._reload_recordings()
+            self._load_audio()
+            self._reload_lanes()
+            self._reload_selection_row()
             self._update_controls()
-            self._update_hint()
+            self._update_pending()
         finally:
             self._loading = False
 
-    def _reload_combos(self):
-        current_rec = self._recording_id
-        current_rep = self.rep_combo.currentData()
-        self.recording_combo.blockSignals(True)
-        self.recording_combo.clear()
-        self.rep_combo.blockSignals(True)
-        self.rep_combo.clear()
+    def _active_collection(self):
+        item = self.collections_list.currentItem() if hasattr(self, "collections_list") else None
+        return item.data(Qt.UserRole) if item is not None else ""
+
+    def _reload_collections(self):
+        current = self._active_collection()
+        self.collections_list.blockSignals(True)
+        self.collections_list.clear()
+        all_item = QtWidgets.QListWidgetItem("Все наборы")
+        all_item.setData(Qt.UserRole, "")
+        self.collections_list.addItem(all_item)
+        if self.controller.is_open:
+            for collection in self.controller.project.collections:
+                root = self.controller.collection_root(collection)
+                count = len(self.controller.recordings_of_collection(collection.id))
+                item = QtWidgets.QListWidgetItem("{}   ·   {}".format(collection.name, count))
+                item.setToolTip(str(root))
+                item.setData(Qt.UserRole, collection.id)
+                if not root.is_dir():
+                    item.setForeground(QtGui.QBrush(QtGui.QColor(theme.C["danger"])))
+                    item.setToolTip(str(root) + "\nПапка недоступна — перепривяжите набор")
+                self.collections_list.addItem(item)
+                if collection.id == current:
+                    self.collections_list.setCurrentItem(item)
+        if self.collections_list.currentItem() is None:
+            self.collections_list.setCurrentRow(0)
+        self.collections_list.blockSignals(False)
+        self.btn_relink_collection.setEnabled(bool(self._active_collection()))
+
+    def _reload_recordings(self):
+        current = self._recording_id
+        collection_id = self._active_collection()
+        self.recordings_list.blockSignals(True)
+        self.recordings_list.clear()
         if self.controller.is_open:
             project = self.controller.project
-            for rec in project.recordings:
-                self.recording_combo.addItem("{}  ({:.2f} с)".format(rec.id, rec.duration_s), rec.id)
-            for rep in project.representatives:
-                cls = project.find_class(rep.class_id)
-                self.rep_combo.addItem("{} — {}".format(rep.name, cls.name if cls else rep.class_id), rep.id)
-        idx = self.recording_combo.findData(current_rec)
-        if idx < 0 and self.recording_combo.count():
-            idx = 0
-        if idx >= 0:
-            self.recording_combo.setCurrentIndex(idx)
-            self._recording_id = self.recording_combo.itemData(idx)
-        else:
-            self._recording_id = None
-        ridx = self.rep_combo.findData(current_rep)
-        if ridx < 0 and self.rep_combo.count():
-            ridx = 0
-        if ridx >= 0:
-            self.rep_combo.setCurrentIndex(ridx)
-        self.recording_combo.blockSignals(False)
-        self.rep_combo.blockSignals(False)
+            counts = {}
+            for mark in project.markings:
+                counts[mark.recording_id] = counts.get(mark.recording_id, 0) + 1
+            for rec in self.controller.recordings_of_collection(collection_id):
+                name = Path(rec.file).name
+                if not collection_id:
+                    collection = project.find_collection(rec.collection_id)
+                    if collection is not None:
+                        name = "{} / {}".format(collection.name, name)
+                marker = "   · исх" if self.controller.has_original(rec.id) else ""
+                item = QtWidgets.QListWidgetItem("{}   ·   {}{}".format(
+                    name, counts.get(rec.id, 0), marker))
+                item.setToolTip("{}\n{:.2f} с, {} Гц".format(
+                    self.controller.resolve_recording_path(rec), rec.duration_s, rec.sample_rate))
+                item.setData(Qt.UserRole, rec.id)
+                self.recordings_list.addItem(item)
+                if rec.id == current:
+                    self.recordings_list.setCurrentItem(item)
+        if self.recordings_list.currentItem() is None and self.recordings_list.count():
+            self.recordings_list.setCurrentRow(0)
+        item = self.recordings_list.currentItem()
+        self._recording_id = item.data(Qt.UserRole) if item is not None else None
+        self.recordings_list.blockSignals(False)
 
-    def _load_audio_if_needed(self):
+    def _load_audio(self):
         rec = self._recording()
         if rec is None:
             self._audio = None
             self._audio_key = None
             self.wave.clear_audio()
-            self.info_label.setText("Нет записей. Добавьте WAV, чтобы начать разметку.")
+            self.info_label.setText("Нет записей")
             return
         key = self.controller.recording_signature(rec)
         if key == self._audio_key:
             return
         self._audio_key = key
         self._audio = None
-        path = self.controller.resolve_recording_path(rec)
         try:
-            self._audio = read_wav(path)
+            self._audio = read_wav(self.controller.resolve_recording_path(rec))
         except WavReadError as exc:
-            self.info_label.setText("Файл: {} — {}".format(rec.file, exc))
+            self.info_label.setText(str(exc))
             self.wave.clear_audio()
             return
-        if abs(float(rec.duration_s or 0.0) - self._audio.duration) > 0.02 and self._audio.duration > 0:
+        if self._audio.duration > 0 and abs(float(rec.duration_s or 0) - self._audio.duration) > 0.02:
             rec.duration_s = round(self._audio.duration, 6)
             rec.sample_rate = self._audio.sample_rate
         self.wave.set_audio(self._audio.data, self._audio.sample_rate, self._audio.duration)
+        self.lanes.set_view(0.0, max(self._audio.duration, 0.1))
         self._playhead = 0.0
         self.wave.set_playhead(0.0)
-        self.info_label.setText("Файл: {}   |   {:.3f} с   |   {} Гц".format(
-            rec.file, self._audio.duration, self._audio.sample_rate))
+        self.info_label.setText("{}   ·   {:.3f} с   ·   {} Гц".format(
+            Path(rec.file).name, self._audio.duration, self._audio.sample_rate))
         self._update_time_label()
 
-    def _reload_table(self):
-        rows = self._markings()
-        project = self.controller.project if self.controller.is_open else None
-        self.table.blockSignals(True)
-        self.table.setRowCount(len(rows))
-        for row, mark in enumerate(rows):
-            rep = project.find_representative(mark.representative_id) if project else None
-            values = ["{:.3f}".format(mark.onset), "{:.3f}".format(mark.offset),
-                      "{:.3f}".format(mark.length), rep.name if rep else mark.representative_id,
-                      "{:.2f}".format(mark.confidence), mark.source, mark.note]
-            for col, value in enumerate(values):
-                if col == 3:
-                    continue
-                item = QtWidgets.QTableWidgetItem(str(value))
-                if col in (2, 5):
-                    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-                    item.setBackground(QtGui.QColor(245, 245, 245))
-                if col == 0:
-                    item.setData(Qt.UserRole, mark.id)
-                self.table.setItem(row, col, item)
-            combo = QtWidgets.QComboBox()
-            if project:
-                for rep in project.representatives:
-                    combo.addItem(rep.name, rep.id)
-            index = combo.findData(mark.representative_id)
-            if index >= 0:
-                combo.setCurrentIndex(index)
-            combo.currentIndexChanged.connect(
-                lambda _i, ident=mark.id, widget=combo: self._on_rep_combo(ident, widget))
-            self.table.setCellWidget(row, 3, combo)
-        self.table.blockSignals(False)
-        self.table.resizeColumnsToContents()
+    def _sync_wave_marks(self):
+        active = self.lanes.active_lane()
+        project = self.controller.project
+        marks = []
+        for mark in self._marks():
+            rep = project.find_representative(mark.representative_id) if mark.representative_id else None
+            if rep is None:
+                marks.append({"id": mark.id, "onset": mark.onset, "offset": mark.offset,
+                              "color": theme.C["muted"], "label": mark.label or "метка",
+                              "active": active == UNRESOLVED})
+                continue
+            marks.append({"id": mark.id, "onset": mark.onset, "offset": mark.offset,
+                          "color": class_color(rep.class_id),
+                          "label": rep.name,
+                          "active": mark.representative_id == active})
+        self.wave.set_markings(marks)
+        self.wave.set_focus(self._selected_mark)
 
-    def _reload_visual(self):
+    def _reload_lanes(self):
         project = self.controller.project if self.controller.is_open else None
-        regions = []
-        lane_items = []
-        for mark in self._markings():
-            rep = project.find_representative(mark.representative_id) if project else None
-            color = class_color(rep.class_id if rep else "")
-            regions.append({"id": mark.id, "onset": mark.onset, "offset": mark.offset,
-                            "label": rep.class_id if rep else "", "color": color})
-            lane_items.append({"id": mark.id, "onset": mark.onset, "offset": mark.offset,
-                               "label": rep.name if rep else mark.representative_id,
-                               "color": color})
-        self.wave.set_regions(regions)
-        self.lane.set_data(lane_items, self._audio.duration if self._audio else 0.0)
+        lanes, marks, total = [], {}, 0
+        if project is not None:
+            query = self.search_edit.text().strip().lower()
+            marked_only = self.only_marked.isChecked()
+            current = self._marks()
+            counts = {}
+            for mark in current:
+                counts[mark.representative_id] = counts.get(mark.representative_id, 0) + 1
+            for rep in self._representatives():
+                total += 1
+                if query and query not in rep.name.lower():
+                    continue
+                if marked_only and not counts.get(rep.id):
+                    continue
+                cls = project.find_class(rep.class_id)
+                lanes.append({"id": rep.id,
+                              "name": rep.name,
+                              "color": class_color(rep.class_id),
+                              "group": rep.class_id or "__none__",
+                              "group_name": cls.name if cls is not None else "Без класса"})
+                marks[rep.id] = [{"id": m.id, "onset": m.onset, "offset": m.offset,
+                                  "label": rep.name}
+                                 for m in current if m.representative_id == rep.id]
+        unresolved = [m for m in self._marks() if not m.representative_id]
+        if unresolved:
+            lanes.insert(0, {"id": UNRESOLVED, "name": "Не разобрано",
+                             "color": theme.C["muted"],
+                             "group": "__unresolved__",
+                             "group_name": "Неразобранные метки"})
+            marks[UNRESOLVED] = [{"id": m.id, "onset": m.onset, "offset": m.offset,
+                                  "label": m.label or "метка"} for m in unresolved]
+        self.lanes.set_lanes(lanes)
+        self.lanes.set_markings(marks)
+        self.lanes.set_selected(self._selected_mark)
+        self.sources_count.setText("{} из {}".format(len(lanes), total))
+        self._sync_wave_marks()
+        self._update_collapse_button()
+
+    def _toggle_all_groups(self):
+        if self.lanes.all_collapsed():
+            self.lanes.expand_all()
+        else:
+            self.lanes.collapse_all()
+        self._update_collapse_button()
+
+    def _update_collapse_button(self):
+        self.btn_collapse.setText("Развернуть все" if self.lanes.all_collapsed()
+                                  else "Свернуть все")
+
+    def _reload_selection_row(self):
+        mark = self.controller.project.find_marking(self._selected_mark) \
+            if self.controller.is_open and self._selected_mark else None
+        self.spin_onset.blockSignals(True)
+        self.spin_offset.blockSignals(True)
+        if mark is None:
+            self.edit_row.setVisible(False)
+            self.spin_onset.setValue(0.0)
+            self.spin_offset.setValue(0.0)
+        else:
+            rep = self.controller.project.find_representative(mark.representative_id)
+            self.sel_label.setText(rep.name if rep else mark.representative_id)
+            self.spin_onset.setValue(mark.onset)
+            self.spin_offset.setValue(mark.offset)
+            self.duration_label.setText("{:.3f} с".format(mark.length))
+            self.edit_row.setVisible(True)
+        self.spin_onset.blockSignals(False)
+        self.spin_offset.blockSignals(False)
 
     def _update_controls(self):
         opened = self.controller.is_open
-        has_rec = self._recording() is not None
-        has_audio = self._audio is not None
-        has_rep = self.rep_combo.currentData() is not None
-        selected = bool(self._selected_ids())
+        rec = self._recording() is not None
+        audio = self._audio is not None
         sound = self.player.available
-
         self.btn_add_wav.setEnabled(opened)
-        self.btn_del_rec.setEnabled(opened and has_rec)
-        self.recording_combo.setEnabled(opened and self.recording_combo.count() > 0)
-        self.rep_combo.setEnabled(opened and has_rep)
-        self.btn_play.setEnabled(has_audio and sound)
+        self.btn_add_folder.setEnabled(opened)
+        self.copy_check.setEnabled(opened)
+        self.recordings_list.setEnabled(opened)
+        self.btn_play.setEnabled(audio and sound)
+        self.btn_play.setText("❚❚" if self.player.playing else "▶")
         self.btn_stop.setEnabled(sound)
-        self.btn_play_region.setEnabled(has_audio and sound and selected)
-        self.btn_add_mark.setEnabled(has_rec and has_rep)
-        self.btn_del_mark.setEnabled(has_rec and selected)
-        self.btn_auto.setEnabled(has_audio and has_rep)
-        self.btn_clear.setEnabled(has_rec and bool(self._markings()))
         self.btn_undo.setEnabled(self.controller.can_undo)
         self.btn_redo.setEnabled(self.controller.can_redo)
-        for widget in (self.btn_fit, self.btn_zoom_in, self.btn_zoom_out,
-                       self.draw_check, self.snap_check, self.snap_spin):
-            widget.setEnabled(has_audio and HAVE_PYQTGRAPH)
-        self.scroll.setEnabled(has_audio and HAVE_PYQTGRAPH)
-        self.table.setEnabled(has_rec)
+        for widget in (self.btn_fit, self.snap_check, self.snap_spin):
+            widget.setEnabled(audio and HAVE_PYQTGRAPH)
+        self.scroll.setEnabled(audio)
         if not sound:
-            self.backend_label.setText("Звук недоступен")
+            self.backend_label.setText("звук недоступен")
             self.backend_label.setToolTip(self.player.error_text or "нет аудио-бэкенда")
         else:
-            self.backend_label.setText("Звук: " + self.player.backend_name)
+            self.backend_label.setText("звук: " + self.player.backend_name)
             self.backend_label.setToolTip("")
-
-    def _update_hint(self):
-        if not self.controller.is_open:
-            self.hint.setText("Откройте или создайте проект.")
-            return
-        rows = self._markings()
-        self.hint.setText(
-            "Отметок в записи: {}   |   размечено {:.3f} с   |   "
-            "Пробел — играть, P — отметка, Del — удалить, Ctrl+Z — отменить, "
-            "стрелки — выбор, Shift+стрелки — сдвиг, F — вписать.".format(
-                len(rows), sum(m.length for m in rows)))
 
     def _update_time_label(self):
         duration = self._audio.duration if self._audio else 0.0
-        self.time_label.setText("{:.3f} / {:.3f} с".format(self._playhead, duration))
+        self.time_label.setText("{:.3f} / {:.3f} с".format(
+            min(self._playhead, duration), duration))
 
-    # ---------- обработчики ----------
+    # ---------- импорт ----------
 
-    def _on_recording_changed(self, *_):
-        self.player.stop()
-        self._recording_id = self.recording_combo.currentData()
-        self._audio_key = None
-        self.refresh()
-
-    def _apply_snap(self, *_):
-        self.wave.set_snap(self.snap_spin.value() if self.snap_check.isChecked() else None)
+    def _import_paths(self, paths):
+        if not self.controller.is_open:
+            return
+        copy = self.copy_check.isChecked()
+        folders, files = [], []
+        for raw in paths:
+            path = Path(raw)
+            if path.is_dir():
+                folders.append(path)
+                files.extend(sorted(p for p in path.rglob("*")
+                                    if p.is_file() and p.suffix.lower() in WAV_SUFFIXES))
+            elif path.is_file() and path.suffix.lower() in WAV_SUFFIXES:
+                files.append(path)
+        if not files:
+            self._say("WAV не найдены")
+            return
+        collection_id = None
+        if folders and not copy:
+            collection_id = self.controller.collection_for_folder(folders[0]).id
+        added, skipped, imported, errors = 0, 0, 0, []
+        last = None
+        for path in files:
+            try:
+                rec = self.controller.add_recording_from_file(path, copy=copy,
+                                                              collection_id=collection_id)
+                if rec is None:
+                    skipped += 1
+                    continue
+                last = rec
+                added += 1
+                imported += sidecar.import_sidecar(self.controller, rec)
+            except Exception as exc:
+                errors.append("{}: {}".format(path.name, exc))
+        if last is not None:
+            self._recording_id = last.id
+            self._audio_key = None
+        self.changed_callback()
+        text = "Добавлено записей: {}".format(added)
+        if skipped:
+            text += ", уже было: {}".format(skipped)
+        if imported:
+            text += ", меток из CSV: {}".format(imported)
+        if errors:
+            text += ", ошибок: {}".format(len(errors))
+        self._say(text)
+        if self.controller.pending_labels():
+            self.open_mapping()
 
     def add_wav(self):
         paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
-            self, "Выберите WAV-файлы", "", "WAV (*.wav);;Все файлы (*)")
-        if not paths:
-            return
-        added, errors = 0, []
-        created = []
-        had_reps = bool(self.controller.project.representatives)
-        for path in paths:
-            try:
-                created.append(self.controller.add_recording_from_file(path))
-                added += 1
-            except Exception as exc:
-                errors.append("{}: {}".format(Path_name(path), exc))
-        if created and not had_reps:
-            for rec in created:
-                stem = rec.note.split("|")[0].strip() or rec.id
-                self.controller.add_representative(
-                    stem, "unassigned",
-                    note="создан автоматически при добавлении WAV")
-        self.changed_callback()
-        text = "Добавлено записей: {}".format(added)
-        if errors:
-            text += "\n\nОшибки:\n" + "\n".join(errors[:10])
-        QtWidgets.QMessageBox.information(self, "Добавление WAV", text)
+            self, "Выберите WAV", "", "WAV (*.wav *.wave);;Все файлы (*)")
+        if paths:
+            self._import_paths(paths)
 
-    def delete_recording(self):
+    def add_folder(self):
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Папка с WAV")
+        if folder:
+            self._import_paths([folder])
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+        if paths:
+            self._import_paths(paths)
+            event.acceptProposedAction()
+
+    # ---------- меню ----------
+
+    def _fragment_menu(self, mark_id):
+        menu = QtWidgets.QMenu(self)
+        menu.addAction("Дублировать", lambda: self.duplicate_marking(mark_id))
+        menu.addAction("Удалить", lambda: self.delete_marking(mark_id))
+        _exec_menu(menu)
+
+    def _wave_menu(self, time, mark_id):
+        if self._recording() is None:
+            return
+        if mark_id:
+            self._fragment_menu(mark_id)
+            return
+        menu = QtWidgets.QMenu(self)
+        start, end = self.wave.selection()
+        if end - start >= 0.01:
+            menu.addAction("Создать фрагмент", lambda: self._create_fragment(start, end))
+        else:
+            menu.addAction("Создать фрагмент", lambda: self._create_at(time))
+        if self._clipboard:
+            menu.addAction("Вставить", self.paste_marking)
+        _exec_menu(menu)
+
+    def _lane_menu(self, lane_id, mark_id, time):
+        if self._recording() is None or not lane_id:
+            return
+        if mark_id:
+            self._fragment_menu(mark_id)
+            return
+        menu = QtWidgets.QMenu(self)
+        start, end = self.wave.selection()
+        if end - start >= 0.01:
+            menu.addAction("Создать фрагмент",
+                           lambda: self._create_for(lane_id, None, (start, end)))
+        else:
+            menu.addAction("Создать фрагмент", lambda: self._create_for(lane_id, time))
+        if self._clipboard:
+            menu.addAction("Вставить", lambda: self._paste_into(lane_id))
+        menu.addAction("Автозаполнение", lambda: self.auto_fill_dialog(lane_id))
+        _exec_menu(menu)
+
+    def _recordings_menu(self, point):
+        item = self.recordings_list.itemAt(point)
+        menu = QtWidgets.QMenu(self)
+        menu.addAction("Добавить WAV…", self.add_wav)
+        menu.addAction("Добавить папку…", self.add_folder)
+        if item is not None:
+            rec_id = item.data(Qt.UserRole)
+            menu.addSeparator()
+            action = menu.addAction("Вернуть исходную разметку",
+                                    lambda: self.revert_original(rec_id))
+            action.setEnabled(self.controller.has_original(rec_id))
+            menu.addAction("Перечитать разметку с диска", lambda: self.reread_csv(rec_id))
+            menu.addSeparator()
+            menu.addAction("Удалить запись", lambda: self.delete_recording(rec_id))
+        if self.controller.is_open and self.controller.pending_labels():
+            menu.addSeparator()
+            menu.addAction("Назначить класс новым меткам…", self.open_mapping)
+        _exec_menu(menu)
+
+    # ---------- навигация ----------
+
+    def _pan(self, fraction):
+        start, end = self.wave.current_view()
+        self.wave.shift_view((end - start) * fraction)
+
+    def _step_source(self, step):
+        ids = self.lanes.lane_ids()
+        if not ids:
+            return
+        index = self.lanes.lane_index(self.lanes.active_lane())
+        index = (index + step) % len(ids) if index >= 0 else 0
+        self.lanes.set_active(ids[index])
+
+    def _on_active_changed(self, lane_id):
+        index = self.lanes.lane_index(lane_id)
+        if index >= 0:
+            self.lane_area.ensureVisible(0, index * LANE_H, 0, LANE_H + 4)
+        self._sync_wave_marks()
+
+    def _escape(self):
+        self._settle(self._selected_mark)
+        self._selected_mark = None
+        self.wave.set_focus(None)
+        self.wave.clear_selection()
+        self._reload_lanes()
+        self._reload_selection_row()
+
+    # ---------- скраб ----------
+
+    def _on_scrub_start(self):
+        self._was_playing = self.player.playing
+        if self._was_playing:
+            self.player.stop()
+
+    def _on_scrub_move(self, time):
+        self._playhead = time
+        self.lanes.set_playhead(time)
+        self._update_time_label()
+
+    def _on_scrub_end(self, time):
+        self._playhead = time
+        self.lanes.set_playhead(time)
+        self._update_time_label()
         rec = self._recording()
-        if rec is None:
+        if self._was_playing and rec is not None and self._audio is not None:
+            self.player.play(self.controller.resolve_recording_path(rec), start=time,
+                             end=self._audio.duration, loop=self.loop_check.isChecked())
+        self._was_playing = False
+
+    # ---------- события ----------
+
+    def _on_recording_selected(self, current, _previous=None):
+        if self._loading or current is None:
             return
-        count = len(self._markings())
-        answer = QtWidgets.QMessageBox.question(
-            self, "Удаление записи",
-            "Удалить запись {} и её разметку ({} отметок)?".format(rec.id, count),
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
-        if answer != QtWidgets.QMessageBox.Yes:
-            return
-        self.controller.delete_recordings([rec.id])
-        self._recording_id = None
+        self._settle(self._selected_mark)
+        self.player.stop()
+        self._recording_id = current.data(Qt.UserRole)
         self._audio_key = None
-        self.changed_callback()
+        self._selected_mark = None
+        self.refresh()
 
-    def _on_item_changed(self, item):
-        if self._loading:
-            return
-        head = self.table.item(item.row(), 0)
-        if head is None:
-            return
-        identifier = head.data(Qt.UserRole)
-        try:
-            if item.column() == 0:
-                self.controller.update_marking(identifier, onset=float(item.text().replace(",", ".")))
-            elif item.column() == 1:
-                self.controller.update_marking(identifier, offset=float(item.text().replace(",", ".")))
-            elif item.column() == 4:
-                self.controller.update_marking(identifier, confidence=float(item.text().replace(",", ".")))
-            elif item.column() == 6:
-                self.controller.update_marking(identifier, note=item.text())
-            else:
-                return
-        except Exception as exc:
-            self.hint.setText(str(exc))
-        self.changed_callback()
-
-    def _on_rep_combo(self, identifier, widget):
-        if self._loading:
-            return
-        try:
-            self.controller.update_marking(identifier, representative_id=widget.currentData())
-        except Exception as exc:
-            self.hint.setText(str(exc))
-        self.changed_callback()
-
-    def _on_table_selection(self):
-        if self._loading or self._syncing:
-            return
-        ids = self._selected_ids()
-        self.wave.select_region(ids[0] if ids else None)
-        self.lane.set_selected(ids[0] if ids else None)
-        self._update_controls()
-
-    def _on_table_double_click(self, item):
-        head = self.table.item(item.row(), 0)
-        mark = self.controller.project.find_marking(head.data(Qt.UserRole)) if head else None
-        if mark is not None:
-            self.wave.focus_region(mark.onset, mark.offset)
-
-    def _on_lane_clicked(self, identifier):
-        self._syncing = True
-        try:
-            for row in range(self.table.rowCount()):
-                head = self.table.item(row, 0)
-                if head is not None and head.data(Qt.UserRole) == identifier:
-                    self.table.selectRow(row)
-                    break
-        finally:
-            self._syncing = False
-        self.wave.select_region(identifier)
-        self.lane.set_selected(identifier)
-
-    def _on_region_changed(self, identifier, onset, offset):
-        try:
-            self.controller.update_marking(identifier, onset=onset, offset=offset)
-        except Exception as exc:
-            self.hint.setText(str(exc))
-        self.changed_callback()
-
-    def _on_region_selected(self, identifier):
-        self._on_lane_clicked(identifier)
-
-    def _on_region_drawn(self, onset, offset):
-        rec = self._recording()
-        rep_id = self.rep_combo.currentData()
-        if rec is None or rep_id is None:
-            self.hint.setText("Выберите запись и представителя перед рисованием.")
-            return
-        try:
-            self.controller.add_marking(rec.id, rep_id, onset, offset)
-        except Exception as exc:
-            self.hint.setText(str(exc))
-        self.changed_callback()
+    def _apply_snap(self, *_):
+        step = self.snap_spin.value() if self.snap_check.isChecked() else None
+        self.wave.set_snap(step)
+        self.lanes.set_snap(step)
 
     def _on_seek(self, time):
         self._playhead = time
         self.wave.set_playhead(time)
-        self.lane.set_playhead(time)
+        self.lanes.set_playhead(time)
         self._update_time_label()
         if self.player.playing:
-            self.play_from_playhead()
+            self.play_selection()
 
     def _on_view_changed(self, start, end):
+        self.lanes.set_view(start, end)
         if self._audio is None or self._scroll_guard:
             return
         duration = max(self._audio.duration, 0.001)
@@ -615,138 +812,460 @@ class MarkingTab(QtWidgets.QWidget):
             self._scroll_guard = False
 
     def _on_position(self, position):
-        self._playhead = position
-        self.wave.set_playhead(position)
-        self.lane.set_playhead(position)
+        duration = self._audio.duration if self._audio else position
+        self._playhead = max(0.0, min(position, duration))
+        self.wave.set_playhead(self._playhead)
+        self.lanes.set_playhead(self._playhead)
         self._update_time_label()
 
-    # ---------- действия ----------
+    def _after_change(self, note=None):
+        self.changed_callback()
+        if note:
+            self._say(note)
 
-    def play_from_playhead(self):
+    def _on_wave_edited(self, mark_id, onset, offset):
+        try:
+            self.controller.update_marking(mark_id, merge=False, onset=onset, offset=offset)
+        except Exception as exc:
+            self._say(str(exc))
+            return
+        self._selected_mark = mark_id
+        self._after_change()
+
+    def _on_focus_cleared(self):
+        self._settle(self._selected_mark)
+        self._selected_mark = None
+        self._reload_lanes()
+        self._reload_selection_row()
+
+    def _on_mark_created(self, lane_id, onset, offset):
+        rec = self._recording()
+        if rec is None:
+            return
+        if lane_id == UNRESOLVED:
+            self._say("Неразобранным меткам нужно назначить представителя")
+            return
+        try:
+            mark = self.controller.add_marking(rec.id, lane_id, onset, offset, merge=False)
+        except Exception as exc:
+            self._say(str(exc))
+            return
+        self._focus_on(mark.id)
+        self._after_change("Фрагмент создан")
+
+    def _on_mark_changed(self, mark_id, lane_id, onset, offset):
+        try:
+            self.controller.update_marking(mark_id, merge=False, representative_id=lane_id,
+                                           onset=onset, offset=offset)
+        except Exception as exc:
+            self._say(str(exc))
+            return
+        self._selected_mark = mark_id if self.controller.project.find_marking(mark_id) else None
+        self._after_change()
+
+    def _on_mark_copied(self, source_id, lane_id, onset, offset):
+        rec = self._recording()
+        source = self.controller.project.find_marking(source_id)
+        if rec is None or source is None:
+            return
+        try:
+            mark = self.controller.add_marking(rec.id, lane_id, onset, offset, merge=False,
+                                               confidence=source.confidence,
+                                               source=source.source, note=source.note)
+        except Exception as exc:
+            self._say(str(exc))
+            return
+        self._focus_on(mark.id)
+        self._after_change("Копия создана")
+
+    def _on_mark_selected(self, mark_id):
+        self._focus_on(mark_id)
+
+    def _on_mark_activated(self, mark_id):
+        self._focus_on(mark_id)
+        self.play_marking()
+
+    def _on_lane_clicked(self, lane_id):
+        start, end = self.wave.selection()
+        if end - start >= 0.01:
+            self._create_for(lane_id, None, (start, end))
+
+    def _edit_time(self, field, value):
+        if self._loading or not self._selected_mark:
+            return
+        try:
+            self.controller.update_marking(self._selected_mark, merge=False,
+                                           **{field: float(value)})
+        except Exception as exc:
+            self._say(str(exc))
+        self.changed_callback()
+
+    # ---------- создание ----------
+
+    def _assign_first_source(self, onset, offset):
+        lane = self._first_source()
+        if lane is None:
+            self._say("Нет представителей")
+            return
+        self._create_for(lane, None, (onset, offset))
+        self.lanes.set_active(lane)
+
+    def _create_fragment(self, onset, offset):
+        lane = self.lanes.active_lane() or self._first_source()
+        if lane is None:
+            self._say("Нет представителей")
+            return
+        self._create_for(lane, None, (onset, offset))
+
+    def _create_at(self, time):
+        duration = self._audio.duration if self._audio else 0.0
+        self._create_fragment(max(0.0, time - 0.25), min(duration, time + 0.25))
+
+    def _create_for(self, lane_id, time=None, span=None):
+        rec = self._recording()
+        if rec is None or not lane_id or lane_id == UNRESOLVED:
+            return
+        if span is None:
+            duration = self._audio.duration if self._audio else 0.0
+            base = self._playhead if time is None else time
+            span = (max(0.0, base - 0.25), min(duration, base + 0.25))
+        start, end = span
+        if end - start < 0.01:
+            self._say("Слишком короткий диапазон")
+            return
+        try:
+            mark = self.controller.add_marking(rec.id, lane_id, start, end, merge=False)
+        except Exception as exc:
+            self._say(str(exc))
+            return
+        self._focus_on(mark.id)
+        self._after_change("Фрагмент создан")
+
+    def create_from_selection(self):
+        start, end = self.wave.selection()
+        if end - start < 0.01:
+            self._say("Сначала выделите диапазон")
+            return
+        self._create_fragment(start, end)
+
+    def duplicate_marking(self, mark_id=None):
+        mark_id = mark_id or self._selected_mark
+        mark = self.controller.project.find_marking(mark_id) if mark_id else None
+        rec = self._recording()
+        if mark is None or rec is None:
+            return
+        ids = [rep.id for rep in self._representatives()]
+        if not ids:
+            return
+        if mark.representative_id in ids and len(ids) > 1:
+            target = ids[(ids.index(mark.representative_id) + 1) % len(ids)]
+        else:
+            target = mark.representative_id
+        try:
+            new_mark = self.controller.add_marking(rec.id, target, mark.onset, mark.offset,
+                                                   merge=False, confidence=mark.confidence,
+                                                   source=mark.source, note=mark.note)
+        except Exception as exc:
+            self._say(str(exc))
+            return
+        self.lanes.set_active(target)
+        self._focus_on(new_mark.id)
+        self._after_change("Дублирован в том же диапазоне")
+
+    def copy_marking(self):
+        mark = self.controller.project.find_marking(self._selected_mark) \
+            if self._selected_mark else None
+        if mark is None:
+            return
+        self._clipboard = {"onset": mark.onset, "offset": mark.offset}
+        self._say("Скопировано {:.3f} → {:.3f} с".format(mark.onset, mark.offset))
+
+    def paste_marking(self):
+        lane = self.lanes.active_lane() or self._first_source()
+        if lane:
+            self._paste_into(lane)
+
+    def _paste_into(self, lane_id):
+        if not self._clipboard:
+            return
+        length = self._clipboard["offset"] - self._clipboard["onset"]
+        duration = self._audio.duration if self._audio else 0.0
+        onset = max(0.0, min(self._playhead, max(0.0, duration - length)))
+        self._create_for(lane_id, None, (onset, onset + length))
+
+    def delete_marking(self, mark_id=None):
+        mark_id = mark_id or self._selected_mark
+        if not mark_id:
+            return
+        self.controller.delete_markings([mark_id])
+        if self._selected_mark == mark_id:
+            self._selected_mark = None
+        self._after_change("Фрагмент удалён")
+
+    def clear_recording(self):
+        rec = self._recording()
+        if rec is None:
+            return
+        self.controller.clear_markings(rec.id)
+        self._selected_mark = None
+        self._after_change("Разметка очищена")
+
+    def auto_fill_dialog(self, lane_id=None):
+        rec = self._recording()
+        lane = lane_id or self.lanes.active_lane()
+        if rec is None or lane is None or self._audio is None:
+            return
+        rep = self.controller.project.find_representative(lane)
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle("Автозаполнение")
+        layout = QtWidgets.QVBoxLayout(dialog)
+        form = QtWidgets.QFormLayout()
+        threshold = QtWidgets.QDoubleSpinBox()
+        threshold.setRange(0.005, 0.90)
+        threshold.setDecimals(3)
+        threshold.setValue(0.060)
+        min_dur = QtWidgets.QDoubleSpinBox()
+        min_dur.setRange(0.02, 5.0)
+        min_dur.setDecimals(2)
+        min_dur.setValue(0.12)
+        form.addRow("Источник:", QtWidgets.QLabel(rep.name if rep else lane))
+        form.addRow("Порог:", threshold)
+        form.addRow("Мин. длительность, с:", min_dur)
+        layout.addLayout(form)
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        accepted = dialog.exec() if hasattr(dialog, "exec") else dialog.exec_()
+        if accepted:
+            intervals = energy_intervals(self._audio.data, self._audio.sample_rate,
+                                         threshold=threshold.value(),
+                                         min_duration=min_dur.value(), min_gap=0.10)
+            if not intervals:
+                self._say("Активность не найдена")
+                return
+            count = self.controller.add_markings_bulk(rec.id, lane, intervals)
+            self.lanes.set_active(lane)
+            self._after_change("Добавлено интервалов: {}".format(count))
+
+    def delete_recording(self, rec_id=None):
+        rec = self.controller.project.find_recording(rec_id) if rec_id else self._recording()
+        if rec is None:
+            return
+        self.controller.delete_recordings([rec.id])
+        self._recording_id = None
+        self._audio_key = None
+        self._selected_mark = None
+        self._after_change("Запись удалена")
+
+    # ---------- наборы и метки ----------
+
+    def _update_pending(self):
+        pending = self.controller.pending_labels() if self.controller.is_open else []
+        total = sum(item["count"] for item in pending)
+        self.btn_pending.setVisible(bool(pending))
+        if pending:
+            self.btn_pending.setText("{} меток ждут класса".format(total))
+
+    def open_mapping(self):
+        if not self.controller.is_open:
+            return
+        pending = self.controller.pending_labels()
+        if not pending:
+            self._say("Новых меток нет")
+            return
+        dialog = MappingDialog(self.controller, pending, self)
+        accepted = dialog.exec() if hasattr(dialog, "exec") else dialog.exec_()
+        if not accepted:
+            self._say("Метки остались неразобранными — их видно на серой дорожке")
+            return
+        remember = dialog.remember_mapping()
+        applied = 0
+        for row in dialog.results():
+            rep = self.controller.resolve_label(row["label"], row["rep_name"],
+                                                row["class_id"], row["new_class_name"],
+                                                remember=remember)
+            if rep is not None:
+                applied += 1
+        self.changed_callback()
+        self._say("Сопоставлено меток: {}".format(applied))
+
+    def add_collection_folder(self):
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Папка набора")
+        if not folder:
+            return
+        collection = self.controller.collection_for_folder(Path(folder))
+        self._import_paths([folder])
+        for row in range(self.collections_list.count()):
+            item = self.collections_list.item(row)
+            if item.data(Qt.UserRole) == collection.id:
+                self.collections_list.setCurrentRow(row)
+                break
+
+    def relink_collection(self):
+        collection_id = self._active_collection()
+        if not collection_id:
+            return
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Новая папка набора")
+        if not folder:
+            return
+        result = self.controller.relink_collection(collection_id, folder)
+        self.changed_callback()
+        if result["missing"]:
+            self._say("Набор перепривязан, недоступных файлов: {}".format(result["missing"]))
+        else:
+            self._say("Набор перепривязан")
+
+    def _collections_menu(self, point):
+        item = self.collections_list.itemAt(point)
+        menu = QtWidgets.QMenu(self)
+        menu.addAction("Добавить папку…", self.add_collection_folder)
+        if item is not None and item.data(Qt.UserRole):
+            collection_id = item.data(Qt.UserRole)
+            menu.addSeparator()
+            menu.addAction("Переименовать", lambda: self.rename_collection(collection_id))
+            menu.addAction("Перепривязать папку", lambda: self.relink_collection(collection_id))
+            menu.addAction("Открыть папку", lambda: self.open_collection_folder(collection_id))
+            menu.addSeparator()
+            menu.addAction("Убрать набор, записи оставить",
+                           lambda: self.remove_collection(collection_id, False))
+            menu.addAction("Убрать набор вместе с записями",
+                           lambda: self.remove_collection(collection_id, True))
+        _exec_menu(menu)
+
+    def rename_collection(self, collection_id):
+        collection = self.controller.project.find_collection(collection_id)
+        if collection is None:
+            return
+        name, ok = QtWidgets.QInputDialog.getText(self, "Название набора",
+                                                  "Название:", text=collection.name)
+        if not ok or not name.strip():
+            return
+        self.controller.rename_collection(collection_id, name.strip())
+        self.changed_callback()
+
+    def remove_collection(self, collection_id, with_recordings):
+        collection = self.controller.project.find_collection(collection_id)
+        if collection is None:
+            return
+        count = len(self.controller.recordings_of_collection(collection_id))
+        text = ("Убрать набор «{}»?\n\nЗаписей в нём: {}.\n".format(collection.name, count) +
+                ("Они будут удалены вместе с разметкой." if with_recordings
+                 else "Записи останутся и перейдут в первый набор."))
+        answer = QtWidgets.QMessageBox.question(
+            self, "Удаление набора", text,
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+        if answer != QtWidgets.QMessageBox.Yes:
+            return
+        self.controller.remove_collection(collection_id, with_recordings)
+        self._audio_key = None
+        self.changed_callback()
+
+    def open_collection_folder(self, collection_id):
+        collection = self.controller.project.find_collection(collection_id)
+        if collection is None:
+            return
+        root = self.controller.collection_root(collection)
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(root)))
+
+    def relink_collection(self, collection_id=None):
+        collection_id = collection_id or self._active_collection()
+        if not collection_id:
+            return
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Новая папка набора")
+        if not folder:
+            return
+        result = self.controller.relink_collection(collection_id, folder)
+        self.changed_callback()
+        if result["missing"]:
+            self._say("Набор перепривязан, недоступных файлов: {}".format(result["missing"]))
+        else:
+            self._say("Набор перепривязан")
+
+    def revert_original(self, rec_id=None):
+        rec_id = rec_id or self._recording_id
+        if not rec_id:
+            return
+        try:
+            stats = self.controller.revert_to_original(rec_id)
+        except Exception as exc:
+            self._say(str(exc))
+            return
+        self._selected_mark = None
+        self._audio_key = None
+        self.changed_callback()
+        self._say("Исходная разметка возвращена: {} отметок".format(stats["added"]))
+        if self.controller.pending_labels():
+            self.open_mapping()
+
+    def reread_csv(self, rec_id=None):
+        rec_id = rec_id or self._recording_id
+        if not rec_id:
+            return
+        try:
+            stats = self.controller.reread_sidecar(rec_id)
+        except Exception as exc:
+            self._say(str(exc))
+            return
+        self._selected_mark = None
+        self.changed_callback()
+        self._say("CSV перечитан: {} отметок".format(stats["added"]))
+        if self.controller.pending_labels():
+            self.open_mapping()
+
+    # ---------- звук ----------
+
+    def play_selection(self):
         rec = self._recording()
         if rec is None or self._audio is None:
             return
         if self.player.playing:
             self.player.stop()
             return
-        self.player.play(self.controller.resolve_recording_path(rec), start=self._playhead)
+        start, end = self.wave.selection()
+        path = self.controller.resolve_recording_path(rec)
+        if end - start >= 0.01:
+            self.player.play(path, start=start, end=end, loop=self.loop_check.isChecked())
+        else:
+            self.player.play(path, start=self._playhead, end=self._audio.duration,
+                             loop=self.loop_check.isChecked())
 
     def play_marking(self):
-        ids = self._selected_ids()
         rec = self._recording()
-        if not ids or rec is None:
-            return
-        mark = self.controller.project.find_marking(ids[0])
-        if mark is None:
+        mark = self.controller.project.find_marking(self._selected_mark) \
+            if self._selected_mark else None
+        if rec is None or mark is None:
             return
         self._playhead = mark.onset
         self.wave.set_playhead(mark.onset)
-        self.lane.set_playhead(mark.onset)
+        self.lanes.set_playhead(mark.onset)
         self.player.play(self.controller.resolve_recording_path(rec),
                          start=mark.onset, end=mark.offset, loop=self.loop_check.isChecked())
 
-    def add_marking(self):
-        rec = self._recording()
-        rep_id = self.rep_combo.currentData()
-        if rec is None or rep_id is None:
-            return
-        duration = self._audio.duration if self._audio else float(rec.duration_s or 1.0)
-        start = min(max(0.0, self._playhead), max(0.0, duration - 0.05))
-        end = min(duration, start + 0.5)
-        try:
-            self.controller.add_marking(rec.id, rep_id, start, end)
-        except Exception as exc:
-            self.hint.setText(str(exc))
-        self.changed_callback()
-
-    def delete_selected(self):
-        ids = self._selected_ids()
-        if not ids:
-            return
-        self.controller.delete_markings(ids)
-        self.changed_callback()
-
-    def clear_markings(self):
-        rec = self._recording()
-        if rec is None:
-            return
-        answer = QtWidgets.QMessageBox.question(
-            self, "Очистка разметки", "Удалить все отметки записи {}?".format(rec.id),
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
-        if answer != QtWidgets.QMessageBox.Yes:
-            return
-        self.controller.clear_markings(rec.id)
-        self.changed_callback()
-
-    def auto_markings(self):
-        rec = self._recording()
-        rep_id = self.rep_combo.currentData()
-        if rec is None or rep_id is None or self._audio is None:
-            return
-        intervals = energy_intervals(
-            self._audio.data, self._audio.sample_rate,
-            threshold=self.threshold_spin.value(),
-            min_duration=self.min_dur_spin.value(),
-            min_gap=self.min_gap_spin.value())
-        if not intervals:
-            self.hint.setText("Активность не найдена. Уменьшите порог.")
-            return
-        if self.replace_check.isChecked():
-            count = self.controller.replace_markings(rec.id, rep_id, intervals)
-        else:
-            count = self.controller.add_markings_bulk(rec.id, rep_id, intervals)
-        self.changed_callback()
-        self.hint.setText("Найдено интервалов: {}. Проверьте и поправьте при необходимости.".format(count))
-
     def undo(self):
-        if self.controller.undo():
-            self.changed_callback()
+        if not self._trigger_window("act_undo"):
+            if self.controller.undo():
+                self.changed_callback()
 
     def redo(self):
-        if self.controller.redo():
-            self.changed_callback()
-
-    def _select_step(self, step):
-        if _editing_focus():
-            return
-        rows = self._markings()
-        if not rows:
-            return
-        ids = self._selected_ids()
-        index = 0
-        if ids:
-            for i, mark in enumerate(rows):
-                if mark.id == ids[0]:
-                    index = (i + step) % len(rows)
-                    break
-        self.table.selectRow(index)
-        mark = rows[index]
-        self.wave.select_region(mark.id)
-        self.lane.set_selected(mark.id)
-        self._playhead = mark.onset
-        self.wave.set_playhead(mark.onset)
-        self.lane.set_playhead(mark.onset)
-        self._update_time_label()
+        if not self._trigger_window("act_redo"):
+            if self.controller.redo():
+                self.changed_callback()
 
     def _nudge(self, delta):
-        if _editing_focus():
+        if _editing_focus() or not self._selected_mark:
             return
-        ids = self._selected_ids()
-        if not ids:
-            return
-        mark = self.controller.project.find_marking(ids[0])
+        mark = self.controller.project.find_marking(self._selected_mark)
         if mark is None:
             return
         try:
-            self.controller.update_marking(mark.id, onset=mark.onset + delta, offset=mark.offset + delta)
+            self.controller.update_marking(mark.id, merge=False, onset=mark.onset + delta,
+                                           offset=mark.offset + delta)
         except Exception as exc:
-            self.hint.setText(str(exc))
+            self._say(str(exc))
         self.changed_callback()
 
     def shutdown(self):
+        self._settle(self._selected_mark)
         self.player.stop()
-
-
-def Path_name(path):
-    from pathlib import Path
-    return Path(path).name

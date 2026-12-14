@@ -3,9 +3,10 @@
 
 import sys
 
-from . import APP_NAME, __version__
+from . import APP_NAME, __version__, app_settings
 from .qt import QtWidgets, enable_high_dpi, exec_app, BACKEND
 from .model.project import ProjectController
+from .ui import theme
 from .ui.main_window import MainWindow
 
 
@@ -17,9 +18,14 @@ def main(argv=None):
     app.setApplicationVersion(__version__)
     app.setOrganizationName(APP_NAME)
 
+    settings = app_settings.load()
+    theme.apply(app, settings.get("theme", "light"))
+
     controller = ProjectController()
-    window = MainWindow(controller)
-    window.resize(1180, 760)
+    window = MainWindow(controller, settings)
     window.show()
-    window.statusBar().showMessage("Готово. Бэкенд Qt: " + str(BACKEND), 6000)
-    return exec_app(app)
+    window.statusBar().showMessage("Готово. Qt: " + str(BACKEND), 5000)
+
+    code = exec_app(app)
+    app_settings.save(window.collect_settings())
+    return code
