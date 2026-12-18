@@ -11,7 +11,7 @@ class OnlineTracer:
         self.table = table
         self.mic_position = mic_position
 
-        # 🚀 ОПТИМИЗАЦИЯ: Кэшируем данные патчей в NumPy массивы ОДИН раз!
+        #  ОПТИМИЗАЦИЯ: Кэшируем данные патчей в NumPy массивы ОДИН раз!
         # Это избавляет от тысяч вызовов методов в цикле
         self.patch_centers = np.array([p.center.to_numpy() for p in room.patches])
         self.patch_normals = np.array([p.normal.to_numpy() for p in room.patches])
@@ -44,7 +44,7 @@ class OnlineTracer:
         dots = np.sum(valid_dirs_norm * valid_normals, axis=1, keepdims=True)
         reflected_dirs = valid_dirs_norm - 2 * dots * valid_normals
 
-        # 🚀 Теперь мы можем быстро проверить пересечения только для валидных направлений
+        #  Теперь мы можем быстро проверить пересечения только для валидных направлений
         # (Здесь можно оставить цикл, но он будет в 10-20 раз короче,
         # либо векторизовать intersect_wall, если это критично)
         for i in range(len(valid_ids)):

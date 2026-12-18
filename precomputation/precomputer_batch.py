@@ -27,7 +27,7 @@ class PrecomputerBatch:
         patch_centers_np = np.array([p.center.to_numpy() for p in room.patches], dtype=np.float32)
         patch_normals_np = np.array([p.normal.to_numpy() for p in room.patches], dtype=np.float32)
         self.patch_centers = cp.asarray(patch_centers_np)  # [N, 3]
-        self.patch_normals = cp.asarray(patch_normals_np)  # [N, 3] (ДОБАВЛЕНО!)
+        self.patch_normals = cp.asarray(patch_normals_np)  # [N, 3] 
         self.num_patches = len(room.patches)
 
         # Данные стен
@@ -38,7 +38,7 @@ class PrecomputerBatch:
         self.wall_min_coords = [w.min_coords for w in room.walls]
         self.wall_max_coords = [w.max_coords for w in room.walls]
 
-        print(f"  ✅ Загружено {self.num_patches} патчей в GPU")
+        print(f"   Загружено {self.num_patches} патчей в GPU")
 
     def precompute(self) -> PairHashMap:
         print(f"Batch-предподсчёт: {self.num_patches} лучей...")
@@ -80,12 +80,12 @@ class PrecomputerBatch:
             alive_patch_ids = current_patch_ids[alive_indices]
             alive_normals = self.patch_normals[alive_indices]
 
-            # 🚀 1. ОТРАЖЕНИЕ от текущего патча (ЭТОГО НЕ ХВАТАЛО!)
+            #  1. ОТРАЖЕНИЕ от текущего патча 
             dots = cp.sum(alive_dirs * alive_normals, axis=1, keepdims=True)
             reflected_dirs = alive_dirs - 2 * dots * alive_normals
             reflected_dirs = reflected_dirs / cp.maximum(cp.linalg.norm(reflected_dirs, axis=1, keepdims=True), 1e-6)
 
-            # 🚀 2. Пересечение со стенами (используем reflected_dirs!)
+            #  2. Пересечение со стенами (используем reflected_dirs!)
             t_walls = cp.full((num_alive, 6), cp.inf, dtype=cp.float32)
             hit_points_all = cp.zeros((num_alive, 6, 3), dtype=cp.float32)
 
@@ -196,6 +196,6 @@ class PrecomputerBatch:
                 self.table.add_path(int(prev_id), int(curr_id), float(dist), float(energy_val))
 
         stats = self.table.get_stats()
-        print(f"  ✅ Готово. Уникальных пар: {stats['unique_pairs']}, Всего путей: {stats['total_paths']}")
+        print(f"   Готово. Уникальных пар: {stats['unique_pairs']}, Всего путей: {stats['total_paths']}")
 
         return self.table

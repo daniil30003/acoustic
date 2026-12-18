@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Вкладка «Синтез»: рендер сцен плана твоими движками и их проверка.
+Вкладка «Синтез»: рендер сцен плана выбранным движком и их проверка.
 
 Ничего не запускается само. Прогресс виден всегда: полоса, подпись и статус
 в таблице. Ошибки движков честные, без подмен.
@@ -10,10 +10,11 @@ import time
 from pathlib import Path
 
 from ..qt import QtWidgets, QtGui, Qt, QtCore, Signal
+from .volume import VolumeControl
 
 SYN_TIPS = {
-    "engine": "Твои симуляторы из папки simulators/: pyroom (CPU), "
-              "gpurir (GPU), custom (трассировка лучей).",
+    "engine": "Симуляторы комнаты из simulators/: pyroom (CPU), "
+              "gpurir (GPU), ism_custom (предподсчёт + онлайн).",
     "rate": "Частота результата. 16000 хватает для проб и быстрее считает.",
     "ir": "Длина импульса комнаты: длиннее — больше хвоста и больше счёта.",
     "radius": "Радиус тетраэдра микрофонов: влияет на разницу между каналами.",
@@ -21,7 +22,6 @@ SYN_TIPS = {
     "noise": "Уровень фонового шума в дБ. −46 — едва слышный фон.",
     "gain": "Общее усиление результата, чтобы не было клиппинга.",
     "order": "Порядок отражений ISM: больше — длиннее и точнее эхо, но медленнее.",
-    "tail": "Запасной параметр; твои симуляторы считают хвост сами.",
 }
 
 
@@ -114,8 +114,8 @@ class RenderWorker(QtCore.QThread):
             except Exception as exc:
                 results["errors"].append("{}: {}".format(scene["id"], exc))
                 self.log.emit("{}: ошибка: {}".format(scene["id"], exc))
-                if 0 <= index < self._scenes_count_rows:
-                    pass
+                self.progress.emit(index + 1, len(self._scenes),
+                                   "{}: ошибка: {}".format(scene["id"], exc))
                 continue
 
             wav = out / (scene["id"] + ".wav")
@@ -124,17 +124,18 @@ class RenderWorker(QtCore.QThread):
             manifest = out / (scene["id"] + "_manifest.json")
             write_wav(wav, result["channels"], result["sample_rate"])
             write_wav(preview, [result["channels"][0]], result["sample_rate"])
-            write_events_csv(events, scene)
+            names = {r.id: r.name for r in self._controller.project.representatives}
+            write_events_csv(events, scene, self._cfg.get("time_step"),
+                             result["sample_rate"], names)
             write_manifest(manifest, scene, self._cfg, getattr(engine, "id", ""),
-                           {"wav": wav, "events": events}, result["sample_rate"])
+                           {"wav": wav, "events": events, "manifest": manifest},
+                           result["sample_rate"], names)
             results["ok"] += 1
             results["files"].append(str(preview))
             self.progress.emit(index + 1, len(self._scenes),
                                "{}: готово ({})".format(scene["id"], getattr(engine, "id", "")))
 
         self.done_all.emit(results)
-
-    _scenes_count_rows = 0
 
 
 class EngineTestWorker(QtCore.QThread):
@@ -208,8 +209,12 @@ class SynthesisTab(QtWidgets.QWidget):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(10)
 
+        splitter = QtWidgets.QSplitter(Qt.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        root.addWidget(splitter, 1)
+
         left = QtWidgets.QWidget()
-        left.setFixedWidth(380)
+        left.setMinimumWidth(320)
         lay = QtWidgets.QVBoxLayout(left)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
@@ -218,7 +223,7 @@ class SynthesisTab(QtWidgets.QWidget):
         self._row(lay, "Движок комнаты:", self.engine_combo, "engine")
 
         self.rate_combo = QtWidgets.QComboBox()
-        for value in (8000, 16000, 22050, 44100):
+        for value in (8000, 16000, 22050, 24000, 44100):
             self.rate_combo.addItem("{} Гц".format(value), value)
         self.rate_combo.setCurrentIndex(1)
         self._row(lay, "Частота результата:", self.rate_combo, "rate")
@@ -259,12 +264,6 @@ class SynthesisTab(QtWidgets.QWidget):
         self.spin_order.setValue(10)
         self._row(lay, "Отражений от стен:", self.spin_order, "order")
 
-        self.spin_tail = QtWidgets.QSpinBox()
-        self.spin_tail.setRange(100, 8000)
-        self.spin_tail.setSingleStep(100)
-        self.spin_tail.setValue(1200)
-        self._row(lay, "Плотность хвоста:", self.spin_tail, "tail")
-
         lay.addSpacing(10)
 
         count_row = QtWidgets.QHBoxLayout()
@@ -284,8 +283,10 @@ class SynthesisTab(QtWidgets.QWidget):
         for button in (self.btn_render_some, self.btn_render_all, self.btn_test,
                        self.btn_cancel, self.btn_open, self.btn_listen):
             lay.addWidget(button)
+        self.volume = VolumeControl()
+        lay.addWidget(self.volume)
         lay.addStretch(1)
-        root.addWidget(left)
+        splitter.addWidget(left)
 
         right = QtWidgets.QVBoxLayout()
         right.setSpacing(6)
@@ -312,7 +313,10 @@ class SynthesisTab(QtWidgets.QWidget):
 
         right_wrap = QtWidgets.QWidget()
         right_wrap.setLayout(right)
-        root.addWidget(right_wrap, 1)
+        splitter.addWidget(right_wrap)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([380, 900])
 
         self.btn_render_some.clicked.connect(lambda: self.start(limit=self.spin_count.value()))
         self.btn_render_all.clicked.connect(lambda: self.start(limit=None))
@@ -320,18 +324,26 @@ class SynthesisTab(QtWidgets.QWidget):
         self.btn_cancel.clicked.connect(self.cancel)
         self.btn_open.clicked.connect(self.open_folder)
         self.btn_listen.clicked.connect(self.listen_selected)
+        self.engine_combo.currentIndexChanged.connect(self._on_param_changed)
+        self.rate_combo.currentIndexChanged.connect(self._on_param_changed)
+        for spin in (self.spin_ir, self.spin_radius, self.spin_segments,
+                     self.spin_noise, self.spin_gain, self.spin_order):
+            spin.valueChanged.connect(self._on_param_changed)
 
     def refresh(self):
         self._loading = True
         try:
+            self._load_controls()
             self._reload_engines()
             self._update_buttons()
+            self._bind_volume()
         finally:
             self._loading = False
 
     def _reload_engines(self):
         from ..synth import registry
-        current = self.engine_combo.currentData()
+        current = (self.controller.project.synth.engine
+                   if self.controller.is_open else self.engine_combo.currentData())
         self.engine_combo.blockSignals(True)
         self.engine_combo.clear()
         chosen = None
@@ -355,6 +367,42 @@ class SynthesisTab(QtWidgets.QWidget):
             self.engine_combo.setCurrentIndex(max(0, index))
         self.engine_combo.blockSignals(False)
 
+    def _load_controls(self):
+        if not self.controller.is_open:
+            return
+        spec = self.controller.project.synth
+        rate = int(spec.sample_rate)
+        index = self.rate_combo.findData(rate)
+        if index < 0:
+            self.rate_combo.addItem("{} Гц".format(rate), rate)
+            index = self.rate_combo.count() - 1
+        self.rate_combo.setCurrentIndex(index)
+        self.spin_ir.setValue(float(spec.ir_duration))
+        self.spin_radius.setValue(float(getattr(spec, "mic_radius", 0.05)))
+        self.spin_segments.setValue(int(spec.motion_segments))
+        self.spin_noise.setValue(int(round(float(spec.noise_db))))
+        self.spin_gain.setValue(int(round(float(spec.gain_db))))
+        self.spin_order.setValue(int(spec.max_order))
+
+    def _on_param_changed(self, *_):
+        if self._loading or not self.controller.is_open:
+            return
+        spec = self.controller.project.synth
+        spec.engine = self.engine_combo.currentData() or spec.engine
+        spec.sample_rate = int(self.rate_combo.currentData() or 16000)
+        spec.ir_duration = float(self.spin_ir.value())
+        spec.mic_radius = float(self.spin_radius.value())
+        spec.motion_segments = int(self.spin_segments.value())
+        spec.noise_db = float(self.spin_noise.value())
+        spec.gain_db = float(self.spin_gain.value())
+        spec.max_order = int(self.spin_order.value())
+        self.controller.touch(clear_plan=False)
+
+    def _bind_volume(self):
+        player = getattr(self.window(), "player", None)
+        if player is not None:
+            self.volume.bind(player)
+
     def _cfg(self):
         return {
             "sample_rate": int(self.rate_combo.currentData() or 16000),
@@ -363,8 +411,7 @@ class SynthesisTab(QtWidgets.QWidget):
             "motion_segments": int(self.spin_segments.value()),
             "noise_db": float(self.spin_noise.value()),
             "gain_db": float(self.spin_gain.value()),
-            "engine_params": {"max_order": int(self.spin_order.value()),
-                              "tail_density": int(self.spin_tail.value())},
+            "engine_params": {"max_order": int(self.spin_order.value())},
         }
 
     def _scenes(self, limit=None):
@@ -454,7 +501,7 @@ class SynthesisTab(QtWidgets.QWidget):
             scene_id = item.data(Qt.UserRole) if item else ""
             preview = out / (scene_id + "_mic1.wav")
             status = self.job_table.item(row, 1).text()
-            if status not in ("в очереди",) and not status.startswith("ошибка"):
+            if status.startswith("готово") and preview.is_file():
                 self.job_table.setItem(row, 2, QtWidgets.QTableWidgetItem(preview.name))
                 fresh = self.job_table.item(row, 2)
                 if fresh is not None:

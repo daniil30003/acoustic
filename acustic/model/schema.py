@@ -96,6 +96,11 @@ class RoomSpec:
     bins: int = 2
     replicates: int = 3
     mic_radius: float = 0.05
+    rooms_count: int = 0
+    floor_reflect_min: float = 0.80
+    floor_reflect_max: float = 0.95
+    ceiling_reflect_min: float = 0.40
+    ceiling_reflect_max: float = 0.70
 
 
 @dataclass
@@ -126,19 +131,23 @@ class SamplingSpec:
     snr_max: float = 26.0
     split_train: float = 0.7
     split_val: float = 0.15
+    fill: float = 0.7
+    height_min: float = -0.6
+    height_max: float = 0.8
+    motion_speed: float = 0.6
+    motion_step: float = 0.05
 
 
 @dataclass
 class SynthSpec:
-    engine: str = "builtin"
+    engine: str = "ism_custom"
     sample_rate: int = 24000
     ir_duration: float = 1.4
     max_order: int = 2
-    tail_density: int = 2600
     motion_segments: int = 3
+    mic_radius: float = 0.05
     noise_db: float = -46.0
     gain_db: float = -3.0
-    extra: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -227,6 +236,9 @@ class Project:
     def representatives_of(self, class_id):
         if not class_id:
             return [r for r in self.representatives if not r.class_id]
+        rep = self.find_representative(class_id)
+        if rep is not None:
+            return [rep]
         ids = set(self.descendants(class_id))
         return [r for r in self.representatives if r.class_id in ids]
 
@@ -266,6 +278,7 @@ class Project:
         proj.aliases = dict(data.get("aliases") or {})
         proj.room = RoomSpec(**_pick(data.get("room", {}), RoomSpec))
         proj.scenarios = [Scenario(**_pick(s, Scenario)) for s in data.get("scenarios", [])]
+        _flatten_groups(proj)
         sampling_data = dict(data.get("sampling") or {})
         if "split_test" not in sampling_data:
             sampling_data["split_test"] = max(
@@ -273,7 +286,6 @@ class Project:
                 - float(sampling_data.get("split_val", 0.15)))
         proj.sampling = SamplingSpec(**_pick(sampling_data, SamplingSpec))
         proj.synth = SynthSpec(**_pick(data.get("synth", {}), SynthSpec))
-        proj.synth.extra = dict((data.get("synth") or {}).get("extra", {}))
         proj.plan = data.get("plan") or {}
         proj.coverage = data.get("coverage") or {}
         proj.jobs = data.get("jobs") or []
@@ -296,6 +308,34 @@ class Project:
 def _pick(data, cls_type):
     allowed = set(cls_type.__dataclass_fields__.keys())
     return {k: v for k, v in (data or {}).items() if k in allowed}
+
+
+def _flatten_groups(proj):
+    """Группы плоские и живут только в проекте: вложенность сворачивается в корень."""
+    by_id = {c.id: c for c in proj.classes}
+    roots = {}
+    for cid in by_id:
+        cur, seen = cid, set()
+        while cur in by_id and cur not in seen:
+            seen.add(cur)
+            nxt = by_id[cur].parent
+            if not nxt or nxt not in by_id:
+                break
+            cur = nxt
+        roots[cid] = cur
+    for rep in proj.representatives:
+        if rep.class_id in roots:
+            rep.class_id = roots[rep.class_id]
+    for sc in proj.scenarios:
+        seen, merged = set(), []
+        for cid in sc.classes:
+            root_id = roots.get(cid, cid)
+            if root_id not in seen:
+                seen.add(root_id)
+                merged.append(root_id)
+        sc.classes = merged
+    for c in proj.classes:
+        c.parent = ""
 
 
 def _migrate_v1(data):

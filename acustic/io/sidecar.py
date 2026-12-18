@@ -43,13 +43,17 @@ def legacy_path(controller, recording):
 
 
 def import_source_path(controller, recording):
-    """Рабочий .txt важнее; датасетный .csv читаем, пока рабочего нет."""
-    work = sidecar_path(controller, recording)
+    """Рабочий CSV проекта важнее; затем датасетный .csv/.txt у источника (только чтение)."""
+    from . import annotations
+    work = annotations.annotation_path(controller, recording)
     if work.is_file():
         return work
     legacy = legacy_path(controller, recording)
     if legacy.is_file():
         return legacy
+    txt = sidecar_path(controller, recording)
+    if txt.is_file():
+        return txt
     return None
 
 
@@ -185,6 +189,11 @@ def render_text(controller, recording):
 
 
 def sync_all(controller):
+    from . import annotations
+    return annotations.save_all(controller)
+
+
+def _legacy_sync_all(controller):
     if not controller.is_open:
         return 0
     written = 0

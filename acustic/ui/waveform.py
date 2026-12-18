@@ -9,7 +9,7 @@ from ..qt import QtWidgets, QtCore, QtGui, Qt, Signal, event_pos
 from ..audio.peaks import compute_peaks
 from . import theme
 from .theme import C
-from .hittest import resolve_double, pick_mark
+from .hittest import resolve_double, pick_mark, press_action, merge_span
 
 try:
     import pyqtgraph as pg
@@ -82,7 +82,7 @@ if HAVE_PYQTGRAPH:
         def mousePressEvent(self, event):
             pos = event_pos(event)
             if event.button() == Qt.MiddleButton:
-                self._owner._pan_start(pos.x())
+                self._owner._middle(self._time(event), pos.x(), event.modifiers())
                 event.accept()
                 return
             if event.button() == Qt.RightButton:
@@ -90,7 +90,8 @@ if HAVE_PYQTGRAPH:
                 event.accept()
                 return
             if event.button() == Qt.LeftButton:
-                self._owner._press(self._time(event), pos.x(), pos.y())
+                self._owner._press(self._time(event), pos.x(), pos.y(),
+                                 event.modifiers())
                 event.accept()
                 return
             super().mousePressEvent(event)
@@ -142,6 +143,8 @@ class WaveformView(QtWidgets.QWidget):
     scrubStarted = Signal()
     scrubMoved = Signal(float)
     scrubFinished = Signal(float)
+    markingCopied = Signal(str, float, float)
+    playRequested = Signal(float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -159,6 +162,10 @@ class WaveformView(QtWidgets.QWidget):
         self._origin = (0.0, 0.0)
         self._preview = None
         self._drag_start = 0.0
+        self._create_preview = None
+        self._drag_mark = None
+        self._drag_lane = ""
+        self._hover_mark = None
         self._panning = False
         self._pan_x = 0
         self._pan_view = (0.0, 0.0)
@@ -273,7 +280,8 @@ class WaveformView(QtWidgets.QWidget):
         for item in self._overlays:
             self._plot.removeItem(item)
         self._overlays = []
-        for mark in self._marks:
+        ordered = sorted(self._marks, key=lambda m: -(m["offset"] - m["onset"]))
+        for rank, mark in enumerate(ordered):
             if mark["id"] == self._focus:
                 continue
             active = bool(mark.get("active"))
@@ -293,7 +301,7 @@ class WaveformView(QtWidgets.QWidget):
                                            movable=False,
                                            brush=pg.mkBrush(brush),
                                            pen=pg.mkPen(edge, width=1))
-            item.setZValue(6 if active else 4)
+            item.setZValue((6 if active else 4) + rank * 0.02)
             self._plot.addItem(item, ignoreBounds=True)
             self._overlays.append(item)
         self._plot.viewport().update()
@@ -471,47 +479,92 @@ class WaveformView(QtWidgets.QWidget):
     def _hover(self, x, y):
         if self._plot is None:
             return
+        hover = None
         if self._head_hit(x, y):
-            self._plot.setCursor(Qt.SizeHorCursor)
-            return
-        mode = self._hit(x, y)
-        if mode in ("left", "right"):
-            self._plot.setCursor(Qt.SizeHorCursor)
-        elif mode == "move":
-            self._plot.setCursor(Qt.OpenHandCursor)
+            cursor = Qt.SizeHorCursor
         else:
-            self._plot.unsetCursor()
+            candidates = self._marks_at(x)
+            if candidates:
+                best = candidates[0]
+                hover = best["id"]
+                x0, x1 = self._px(best["onset"]), self._px(best["offset"])
+                cursor = (Qt.SizeHorCursor if abs(x - x0) <= GRAB or abs(x - x1) <= GRAB
+                          else Qt.OpenHandCursor)
+            else:
+                cursor = Qt.CrossCursor
+        if hover != self._hover_mark:
+            self._hover_mark = hover
+            self._plot.viewport().update()
+        self._plot.setCursor(cursor)
 
-    def _press(self, time, x, y):
+    def _marks_at(self, x):
+        """Фрагменты под курсором, верхний (самый узкий) первым."""
+        found = []
+        for index, mark in enumerate(self._marks):
+            x0 = self._px(mark["onset"])
+            x1 = self._px(mark["offset"])
+            if x0 - GRAB <= x <= x1 + GRAB:
+                found.append((mark["offset"] - mark["onset"], -index, mark))
+        found.sort(key=lambda item: (item[0], item[1]))
+        return [item[2] for item in found]
+
+    def _middle(self, time, x, modifiers=None):
+        """СКМ — панорама вида."""
+        self._pan_start(x)
+
+    def _press(self, time, x, y, modifiers=None):
+        """Пусто -> создать, занято -> править; Shift — выделение, линейка — курсор."""
         time = self._snapped(self._clamp(time))
         self._press_selection = self._selection
-        if self._head_hit(x, y):
+        self._preview = None
+        self._create_preview = None
+        shift = bool(modifiers & Qt.ShiftModifier) if modifiers is not None else False
+        copy = bool(modifiers & Qt.ControlModifier) if modifiers is not None else False
+        on_ruler = self._head_hit(x, y)
+        best, edge = None, None
+        if not on_ruler and not shift:
+            candidates = self._marks_at(x)
+            if candidates:
+                best = candidates[0]
+                x0, x1 = self._px(best["onset"]), self._px(best["offset"])
+                if abs(x - x0) <= GRAB:
+                    edge = "left"
+                elif abs(x - x1) <= GRAB:
+                    edge = "right"
+                else:
+                    edge = "move"
+        action = press_action(best["id"] if best else "", edge, shift, on_ruler, copy)
+        if action == "scrub":
             self._mode = "scrub"
             self.set_playhead(time)
             self.scrubStarted.emit()
             self.scrubMoved.emit(time)
-            if self._plot is not None:
-                self._plot.setCursor(Qt.SizeHorCursor)
-            return
-        mode = self._hit(x, y)
-        if mode:
-            mark = self._focused_mark()
-            self._mode = mode
+            cursor = Qt.SizeHorCursor
+        elif action == "select":
+            self._mode = "select"
+            self._drag_start = time
+            self.set_selection(time, time)
+            cursor = Qt.CrossCursor
+        elif action == "create":
+            self._mode = "create"
+            self._drag_start = time
+            self._create_preview = (time, time)
+            cursor = Qt.CrossCursor
+        else:
+            self._mode = action
+            self._drag_mark = best["id"]
+            self._drag_lane = best.get("lane") or ""
             self._grab = time
-            self._origin = (mark["onset"], mark["offset"])
+            self._origin = (best["onset"], best["offset"])
             self._preview = self._origin
-            self.markingSelected.emit(mark["id"])
-            if self._plot is not None:
-                self._plot.setCursor(Qt.SizeHorCursor if mode != "move" else Qt.ClosedHandCursor)
-            return
-        if self._focus:
-            self._focus = None
-            self._preview = None
-            self.set_markings(self._marks)
-            self.focusCleared.emit()
-        self._mode = "select"
-        self._drag_start = time
-        self.set_selection(time, time)
+            cursor = Qt.SizeHorCursor if action in ("left", "right") else Qt.ClosedHandCursor
+            if best["id"] != self._focus:
+                self._focus = best["id"]
+                self.set_markings(self._marks)
+                self.markingSelected.emit(best["id"])
+        if self._plot is not None:
+            self._plot.setCursor(cursor)
+            self._plot.viewport().update()
 
     def _move(self, time):
         time = self._snapped(self._clamp(time))
@@ -521,15 +574,19 @@ class WaveformView(QtWidgets.QWidget):
             return
         if self._mode == "select":
             self.set_selection(min(self._drag_start, time), max(self._drag_start, time))
-            return
-        onset, offset = self._origin
-        if self._mode == "move":
+        elif self._mode == "create":
+            self._create_preview = (min(self._drag_start, time), max(self._drag_start, time))
+        elif self._mode in ("move", "copy"):
+            onset, offset = self._origin
             length = offset - onset
-            new_onset = max(0.0, min(self._duration - length, onset + (time - self._grab)))
+            limit = max(0.0, self._duration - length)
+            new_onset = max(0.0, min(limit, onset + (time - self._grab)))
             self._preview = (new_onset, new_onset + length)
         elif self._mode == "left":
+            onset, offset = self._origin
             self._preview = (max(0.0, min(time, offset - 0.01)), offset)
         elif self._mode == "right":
+            onset, offset = self._origin
             self._preview = (onset, min(self._duration, max(time, onset + 0.01)))
         if self._plot is not None:
             self._plot.viewport().update()
@@ -539,34 +596,52 @@ class WaveformView(QtWidgets.QWidget):
         self._mode = None
         if self._plot is not None:
             self._plot.unsetCursor()
+        time = self._snapped(self._clamp(time))
         if mode == "scrub":
-            time = self._snapped(self._clamp(time))
             self.set_playhead(time)
             self.scrubFinished.emit(time)
             return
         if mode == "select":
-            time = self._snapped(self._clamp(time))
             if abs(time - self._drag_start) < 0.005:
-                self.set_selection(time, time)
+                self.set_selection(0.0, 0.0)
+                self.set_playhead(time)
                 self.seekRequested.emit(time)
             else:
                 self.set_selection(min(self._drag_start, time), max(self._drag_start, time))
             return
-        if self._preview and self._focus:
+        if mode == "create":
+            a, b = sorted((self._drag_start, time))
+            self._create_preview = None
+            if b - a >= 0.01:
+                self.createRequested.emit(a, b)
+            else:
+                self.set_playhead(time)
+                self.seekRequested.emit(time)
+        elif mode in ("move", "copy", "left", "right") and self._preview:
             onset, offset = self._preview
+            mark_id = self._drag_mark
             self._preview = None
-            if offset - onset >= 0.01:
-                self.markingEdited.emit(self._focus, round(onset, 4), round(offset, 4))
+            self._drag_mark = None
+            changed = (abs(onset - self._origin[0]) > 1e-6 or
+                       abs(offset - self._origin[1]) > 1e-6)
+            if offset - onset >= 0.01 and (changed or mode == "copy"):
+                if mode == "copy":
+                    self.markingCopied.emit(mark_id, round(onset, 4), round(offset, 4))
+                else:
+                    self.markingEdited.emit(mark_id, round(onset, 4), round(offset, 4))
+        if self._plot is not None:
+            self._plot.viewport().update()
 
     def _double(self, time, x, y):
         time = self._clamp(time)
-        if self._head_hit(x, y):
-            return
         decision = resolve_double(self._press_selection, self._selection, time,
                                   self._focused_mark(), self._marks, self._duration)
-        if decision["kind"] == "focus":
-            self.markingSelected.emit(decision["mark_id"])
-            self.markingActivated.emit(decision["mark_id"])
+        if decision["kind"] == "play":
+            if decision["mark_id"]:
+                self.markingSelected.emit(decision["mark_id"])
+                self.markingActivated.emit(decision["mark_id"])
+            else:
+                self.playRequested.emit(decision["onset"], decision["offset"])
             return
         onset, offset = decision["onset"], decision["offset"]
         if offset - onset >= 0.01:
@@ -575,7 +650,7 @@ class WaveformView(QtWidgets.QWidget):
 
     def _context(self, time):
         time = self._clamp(time)
-        mark_id = self._focus or self.mark_at(time)
+        mark_id = self.mark_at(time)
         if mark_id:
             self.markingSelected.emit(mark_id)
         self.contextRequested.emit(time, mark_id or "")
@@ -642,16 +717,77 @@ class WaveformView(QtWidgets.QWidget):
         painter.setBrush(head_color)
         painter.drawPolygon(tail)
 
+    def _bubble(self, painter, cx, y, text, width=170):
+        rect = QtCore.QRect(int(cx - width / 2), int(y), int(width), 18)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        painter.setBrush(QtGui.QColor(C["overlay"]))
+        painter.setPen(QtGui.QPen(QtGui.QColor(C["success"]), 1))
+        painter.drawRoundedRect(rect, 4, 4)
+        painter.setPen(QtGui.QColor(C["text"]))
+        painter.drawText(rect, Qt.AlignCenter, text)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, False)
+
+    def _paint_grid(self, painter):
+        if not self._snap:
+            return
+        start, end = self.current_view()
+        if end <= start or self._px(start + self._snap) - self._px(start) < 8:
+            return
+        color = QtGui.QColor(C["grid"])
+        color.setAlpha(120)
+        painter.setPen(QtGui.QPen(color, 1))
+        tick = math.ceil(start / self._snap) * self._snap
+        guard = 0
+        while tick <= end and guard < 600:
+            x = self._px(tick)
+            painter.drawLine(x, RULER_H + 1, x, self._plot.height())
+            tick += self._snap
+            guard += 1
+
+    def _paint_hover(self, painter):
+        if not self._hover_mark or self._hover_mark == self._focus:
+            return
+        mark = next((m for m in self._marks if m["id"] == self._hover_mark), None)
+        if mark is None:
+            return
+        x0, x1 = self._px(mark["onset"]), self._px(mark["offset"])
+        top = self._py(1.05) + RULER_H + 2
+        bottom = self._py(-1.05)
+        rect = QtCore.QRect(min(x0, x1), top, max(2, abs(x1 - x0)), max(8, bottom - top))
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QtGui.QPen(QtGui.QColor(mark.get("color") or C["accent"]), 2))
+        painter.drawRoundedRect(rect, 4, 4)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, False)
+
+    def _paint_merge_ghost(self, painter):
+        if not self._preview or not self._drag_lane:
+            return
+        a, b, ids = merge_span(self._marks, self._drag_lane,
+                               self._preview[0], self._preview[1], ignore=self._drag_mark)
+        if not ids:
+            return
+        x0, x1 = self._px(a), self._px(b)
+        top = self._py(1.05) + RULER_H + 2
+        bottom = self._py(-1.05)
+        rect = QtCore.QRect(min(x0, x1), top, max(2, abs(x1 - x0)), max(10, bottom - top))
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QtGui.QPen(QtGui.QColor(C["success"]), 2, Qt.DashLine))
+        painter.drawRoundedRect(rect, 5, 5)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, False)
+
     def _paint_overlay(self, painter):
         if self._plot is None:
             return
+        self._paint_grid(painter)
+        self._paint_hover(painter)
         clip = self._clip_rect()
         if clip is not None:
             rect, onset, offset = clip
             mark = self._focused_mark()
             color = QtGui.QColor(mark.get("color") or C["accent"])
             painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
-
             body = QtCore.QRect(rect.left(), rect.top() + HEADER_H,
                                 rect.width(), max(6, rect.height() - HEADER_H - 2))
             fill = QtGui.QColor(color)
@@ -662,7 +798,6 @@ class WaveformView(QtWidgets.QWidget):
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QtGui.QPen(color, 2))
             painter.drawRoundedRect(body, 4, 4)
-
             header = QtCore.QRect(rect.left(), rect.top(), rect.width(), HEADER_H)
             head_fill = QtGui.QColor(color)
             head_fill.setAlpha(232)
@@ -671,8 +806,7 @@ class WaveformView(QtWidgets.QWidget):
             painter.drawRoundedRect(header, 4, 4)
             painter.fillRect(QtCore.QRect(rect.left(), rect.top() + HEADER_H - 4,
                                           rect.width(), 4), head_fill)
-
-            painter.setPen(QtGui.QColor(theme.on_color(color.name())))
+            ink = QtGui.QColor(theme.on_color(color.name()))
             font = painter.font()
             font.setBold(True)
             font.setPointSizeF(max(7.5, font.pointSizeF() - 0.5))
@@ -680,6 +814,7 @@ class WaveformView(QtWidgets.QWidget):
             metrics = QtGui.QFontMetrics(font)
             timing = "{:.3f} → {:.3f}".format(onset, offset)
             timing_w = metrics.horizontalAdvance(timing) + 16
+            painter.setPen(ink)
             name_rect = QtCore.QRect(rect.left() + HANDLE_W + 4, rect.top(),
                                      max(0, rect.width() - timing_w - HANDLE_W - 8), HEADER_H)
             if name_rect.width() > 24:
@@ -690,13 +825,6 @@ class WaveformView(QtWidgets.QWidget):
                 painter.drawText(QtCore.QRect(rect.right() - timing_w - HANDLE_W, rect.top(),
                                               timing_w, HEADER_H),
                                  Qt.AlignVCenter | Qt.AlignRight, timing)
-
-            guide = QtGui.QColor(color)
-            guide.setAlpha(150)
-            painter.setPen(QtGui.QPen(guide, 1, Qt.DashLine))
-            painter.drawLine(rect.left(), rect.top() + HEADER_H, rect.left(), rect.bottom())
-            painter.drawLine(rect.right(), rect.top() + HEADER_H, rect.right(), rect.bottom())
-
             for handle_x in (rect.left(), rect.right()):
                 handle = QtCore.QRect(handle_x - HANDLE_W // 2, rect.top() + 1, HANDLE_W, HANDLE_H)
                 painter.setPen(QtGui.QPen(color.darker(140), 1))
@@ -706,16 +834,36 @@ class WaveformView(QtWidgets.QWidget):
                 cx = handle.center().x()
                 painter.drawLine(cx - 1, handle.top() + 4, cx - 1, handle.bottom() - 4)
                 painter.drawLine(cx + 1, handle.top() + 4, cx + 1, handle.bottom() - 4)
-
-            if self._mode in ("left", "right", "move"):
-                bubble = QtCore.QRect(rect.center().x() - 34, rect.bottom() - 20, 68, 17)
-                painter.setBrush(QtGui.QColor(C["overlay"]))
-                painter.setPen(QtGui.QPen(QtGui.QColor(C["success"]), 1))
-                painter.drawRoundedRect(bubble, 4, 4)
-                painter.setPen(QtGui.QColor(C["success"]))
-                painter.drawText(bubble, Qt.AlignCenter, "{:.3f} с".format(offset - onset))
-
-        painter.setRenderHint(QtGui.QPainter.Antialiasing, False)
+            painter.setRenderHint(QtGui.QPainter.Antialiasing, False)
+            if self._mode in ("move", "copy"):
+                self._paint_merge_ghost(painter)
+            if self._mode in ("move", "copy", "left", "right"):
+                self._bubble(painter, rect.center().x(), rect.bottom() - 22,
+                             "{:.3f} → {:.3f}  ·  {:.3f} с".format(onset, offset, offset - onset))
+        if self._mode == "create" and self._create_preview:
+            a, b = self._create_preview
+            if b - a >= 0.002:
+                x0, x1 = self._px(a), self._px(b)
+                top = self._py(1.05) + RULER_H + 2
+                bottom = self._py(-1.05)
+                rect = QtCore.QRect(min(x0, x1), top, max(2, abs(x1 - x0)),
+                                    max(10, bottom - top))
+                color = QtGui.QColor(C["success"])
+                fill = QtGui.QColor(color)
+                fill.setAlpha(46)
+                painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+                painter.setBrush(fill)
+                painter.setPen(QtGui.QPen(color, 2, Qt.DashLine))
+                painter.drawRoundedRect(rect, 4, 4)
+                painter.setRenderHint(QtGui.QPainter.Antialiasing, False)
+                self._bubble(painter, rect.center().x(), rect.top() + 6,
+                             "{:.3f} → {:.3f}  ·  {:.3f} с".format(a, b, b - a))
+        if self._mode == "select":
+            a, b = self._selection
+            if b - a >= 0.005:
+                cx = int((self._px(a) + self._px(b)) / 2)
+                self._bubble(painter, cx, int(self._py(-1.05)) - 22,
+                             "{:.3f} с".format(b - a), 90)
         self._paint_ruler(painter)
 
     def _on_range(self, *_):

@@ -34,4 +34,5 @@ def first_available():
 def reload():
     global _CACHE
     _CACHE = None
+    _engines_mod._DISCOVERED = None
     return engines_list()

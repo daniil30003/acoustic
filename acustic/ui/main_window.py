@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Главное окно: меню, вкладки, тема, звук, память приложения."""
 
+import math
 from pathlib import Path
 
 from ..qt import QtWidgets, QtGui, Qt, QtCore, QAction
@@ -10,6 +11,7 @@ from ..audio.player import AudioPlayer
 from .. import app_settings
 from . import theme
 from .dialogs import ReportDialog
+from .ask import yes_no
 from .tree import TreeTab
 from .marking import MarkingTab
 from .sampling import SamplingTab
@@ -17,6 +19,33 @@ from .synth import SynthesisTab
 from .export import ExportTab
 
 CSV_KINDS = ["taxonomy", "representatives", "recordings", "markings"]
+
+
+def _theme_icon(dark):
+    """Иконка темы рисуется кодом: полумесяц для тёмной, солнце для светлой."""
+    pixmap = QtGui.QPixmap(18, 18)
+    pixmap.fill(Qt.transparent)
+    painter = QtGui.QPainter(pixmap)
+    painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+    color = QtGui.QColor(theme.C["text"])
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(color)
+    if dark:
+        moon = QtGui.QPainterPath()
+        moon.addEllipse(QtCore.QRectF(3.0, 3.0, 12.0, 12.0))
+        cut = QtGui.QPainterPath()
+        cut.addEllipse(QtCore.QRectF(7.0, 1.0, 12.0, 12.0))
+        painter.drawPath(moon.subtracted(cut))
+    else:
+        painter.drawEllipse(QtCore.QRectF(6.0, 6.0, 6.0, 6.0))
+        painter.setPen(QtGui.QPen(color, 1.6))
+        for step in range(8):
+            angle = math.radians(step * 45.0)
+            painter.drawLine(
+                QtCore.QPointF(9.0 + 6.6 * math.cos(angle), 9.0 + 6.6 * math.sin(angle)),
+                QtCore.QPointF(9.0 + 8.4 * math.cos(angle), 9.0 + 8.4 * math.sin(angle)))
+    painter.end()
+    return QtGui.QIcon(pixmap)
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -45,7 +74,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.info = QtWidgets.QPlainTextEdit()
         self.info.setReadOnly(True)
         self.info.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
-        self.tabs.addTab(self.info, "Сводка")
 
         self.tree_tab = TreeTab(self.controller, self._refresh)
         self.marking_tab = MarkingTab(self.controller, self.player, self._refresh)
@@ -53,7 +81,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.synth_tab = SynthesisTab(self.controller, self._refresh)
         self.export_tab = ExportTab(self.controller, self._refresh)
 
-        self.tabs.addTab(self.tree_tab, "Классы и представители")
+        self.tabs.addTab(self.tree_tab, "Классы")
         self.tabs.addTab(self.marking_tab, "Записи и разметка")
         self.tabs.addTab(self.sampling_tab, "Выборка")
         self.tabs.addTab(self.synth_tab, "Синтез")
@@ -154,51 +182,21 @@ class MainWindow(QtWidgets.QMainWindow):
         m_help.addAction(self.act_about)
 
     def _build_statusbar(self):
-        bar = self.statusBar()
-
+        self.statusBar()
         self.theme_button = QtWidgets.QToolButton()
-        self.theme_button.setCheckable(True)
-        self.theme_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.theme_button.setAutoRaise(True)
+        self.theme_button.setIconSize(QtCore.QSize(18, 18))
         self.theme_button.clicked.connect(self.toggle_theme)
-        bar.addPermanentWidget(self.theme_button)
-
-        self.sound_button = QtWidgets.QToolButton()
-        self.sound_button.setCheckable(True)
-        self.sound_button.setChecked(bool(self.settings.get("muted", False)))
-        self.sound_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        self.sound_button.toggled.connect(self._on_mute_toggled)
-        bar.addPermanentWidget(self.sound_button)
-
-        self.volume_slider = QtWidgets.QSlider(Qt.Horizontal)
-        self.volume_slider.setRange(0, 100)
-        self.volume_slider.setValue(int(float(self.settings.get("volume", 0.8)) * 100))
-        self.volume_slider.setFixedWidth(110)
-        self.volume_slider.valueChanged.connect(self._on_volume_changed)
-        bar.addPermanentWidget(self.volume_slider)
-
-        if not self.player.available:
-            self.sound_button.setEnabled(False)
-            self.volume_slider.setEnabled(False)
-            self.sound_button.setText("Звук недоступен")
-            self.sound_button.setToolTip(self.player.error_text or "нет аудио-бэкенда")
-        elif not self.player.supports_volume:
-            self.volume_slider.setEnabled(False)
-            self.volume_slider.setToolTip(
-                "Бэкенд {} не управляет громкостью".format(self.player.backend_name))
+        self.menuBar().setCornerWidget(self.theme_button, Qt.TopRightCorner)
         self._sync_theme_ui()
 
     def _sync_theme_ui(self):
         dark = theme.name() == "dark"
         self.act_theme_light.setChecked(not dark)
         self.act_theme_dark.setChecked(dark)
-        self.theme_button.setChecked(dark)
-        self.theme_button.setText("Тёмная" if dark else "Светлая")
-        self.theme_button.setToolTip("Переключить тему (Ctrl+Shift+T)")
-        if not self.player.available:
-            self.sound_button.setText("Звук недоступен")
-        else:
-            self.sound_button.setText("Звук выключен" if self.sound_button.isChecked()
-                                      else "Звук включён")
+        self.theme_button.setIcon(_theme_icon(dark))
+        self.theme_button.setToolTip("Тема: {}. Переключить (Ctrl+Shift+T)".format(
+            "тёмная" if dark else "светлая"))
 
     def set_theme(self, name):
         theme.apply(QtWidgets.QApplication.instance(), name)
@@ -310,13 +308,15 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             s = self.controller.stats()
             plan = self.controller.project.plan or {}
-            done = len([j for j in self.controller.project.jobs if j.get("status") == "done"])
+            renders = Path(self.controller.folder) / "exports" / "renders"
+            done = len([p for p in renders.glob("*.wav")
+                        if not p.name.endswith("_mic1.wav")]) if renders.is_dir() else 0
             lines.append("Проект      : " + self.controller.project.name)
             lines.append("Папка       : " + str(self.controller.folder))
             lines.append("")
-            lines.append("Классов          : {}".format(s["classes"]))
+            lines.append("Групп            : {}".format(s["classes"]))
             lines.append("Наборов          : {}".format(s.get("collections", 0)))
-            lines.append("Представителей   : {}".format(s["representatives"]))
+            lines.append("Классов (меток)  : {}".format(s["representatives"]))
             lines.append("Записей          : {}".format(s["recordings"]))
             lines.append("Отметок разметки : {}".format(s["markings"]))
             lines.append("Меток без класса : {}".format(s.get("unresolved", 0)))
@@ -342,12 +342,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.tabs.currentWidget() is not self.marking_tab:
             self.player.stop()
 
-    def _on_mute_toggled(self, checked):
-        self.player.set_muted(checked)
-        self.sound_button.setText("Звук выключен" if checked else "Звук включён")
 
-    def _on_volume_changed(self, value):
-        self.player.set_volume(value / 100.0)
 
     # ---------- проекты ----------
 
@@ -372,9 +367,8 @@ class MainWindow(QtWidgets.QMainWindow):
                                                   text=Path(folder).name)
         if not ok:
             return
-        demo = QtWidgets.QMessageBox.question(
-            self, "Наполнение", "Добавить демонстрационные классы и представителей?",
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No) == QtWidgets.QMessageBox.Yes
+        demo = yes_no(self, "Наполнение",
+                      "Добавить демонстрационные группы и классы?", default_yes=True)
         try:
             self.controller.create(folder, name=name, demo=demo)
         except Exception as exc:

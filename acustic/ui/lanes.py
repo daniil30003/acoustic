@@ -12,7 +12,7 @@ from . import theme
 from .theme import C
 
 LANE_H = 32
-HEADER_W = 210
+HEADER_W = 170
 EDGE = 6
 MERGE_TOL = 0.001
 INDENT = 16
@@ -29,6 +29,10 @@ class LaneStack(QtWidgets.QWidget):
     groupToggled = Signal(str, bool)
     panDelta = Signal(float)
     zoomRequested = Signal(float)
+    selectionRequested = Signal(float, float)
+    seekRequested = Signal(float)
+    selectionRequested = Signal(float, float)
+    seekRequested = Signal(float)
     contextRequested = Signal(str, str, float)
 
     def __init__(self, parent=None):
@@ -45,6 +49,8 @@ class LaneStack(QtWidgets.QWidget):
         self._active = None
         self._snap = None
         self._drag = None
+        self._hover = None
+        self._hover = None
         self._panning = False
         self._pan_x = 0
         self.setMouseTracking(True)
@@ -194,22 +200,30 @@ class LaneStack(QtWidgets.QWidget):
         return row["lane"] if row and row["kind"] == "lane" else None
 
     def _hit(self, lane_id, x):
-        for mark in self._marks.get(lane_id, []):
+        """Вложенный фрагмент важнее родительского: берём самый узкий."""
+        best, best_key = None, None
+        for index, mark in enumerate(self._marks.get(lane_id, [])):
             x0 = self._x(mark["onset"])
-            x1 = self._x(mark["offset"])
-            if x0 - EDGE <= x <= x1 + EDGE:
-                if abs(x - x0) <= EDGE:
-                    return mark, "left"
-                if abs(x - x1) <= EDGE:
-                    return mark, "right"
-                return mark, "move"
-        return None, None
+            x1 = max(x0 + 3, self._x(mark["offset"]))
+            if not (x0 - EDGE <= x <= x1 + EDGE):
+                continue
+            key = (mark["offset"] - mark["onset"], -index)
+            if best_key is None or key < best_key:
+                best_key, best = key, (mark, x0, x1)
+        if best is None:
+            return None, None
+        mark, x0, x1 = best
+        if abs(x - x0) <= EDGE:
+            return mark, "left"
+        if abs(x - x1) <= EDGE:
+            return mark, "right"
+        return mark, "move"
 
     def _drag_range(self):
         drag = self._drag
         if drag is None:
             return None
-        if drag["mode"] == "create":
+        if drag["mode"] in ("create", "select"):
             a, b = sorted((drag["start"], drag["current"]))
             return a, b, drag["lane"], None
         delta = drag["current"] - drag["grab"]
@@ -280,7 +294,8 @@ class LaneStack(QtWidgets.QWidget):
         mark, mode = self._hit(lane["id"], x)
         time = self._snapped(self._time(x))
         if mark is None:
-            self._drag = {"mode": "create", "lane": lane["id"], "start": time, "current": time}
+            mode = "select" if (event.modifiers() & Qt.ShiftModifier) else "create"
+            self._drag = {"mode": mode, "lane": lane["id"], "start": time, "current": time}
         else:
             self._selected = mark["id"]
             self.markingSelected.emit(mark["id"])
@@ -312,11 +327,8 @@ class LaneStack(QtWidgets.QWidget):
                     self.setCursor(Qt.OpenHandCursor)
                 else:
                     self.setCursor(Qt.CrossCursor)
-                if mark is not None:
-                    QtWidgets.QToolTip.showText(
-                        QtGui.QCursor.pos(),
-                        "{}   {:.3f} → {:.3f} с".format(
-                            mark.get("label", ""), mark["onset"], mark["offset"]), self)
+                self._hover = mark["id"] if mark is not None else None
+                self.update()
             else:
                 self.setCursor(Qt.PointingHandCursor if lane is not None else Qt.ArrowCursor)
             return
@@ -347,9 +359,13 @@ class LaneStack(QtWidgets.QWidget):
         drag = self._drag
         self._drag = None
         self.unsetCursor()
-        if drag["mode"] == "create":
+        if drag["mode"] in ("create", "select"):
             a, b = sorted((drag["start"], drag["current"]))
-            if b - a >= 0.01:
+            if b - a < 0.01:
+                self.seekRequested.emit(a)
+            elif drag["mode"] == "select":
+                self.selectionRequested.emit(a, b)
+            else:
                 self.markingCreated.emit(drag["lane"], a, b)
         else:
             onset, offset = drag["onset"], drag["offset"]
@@ -463,6 +479,14 @@ class LaneStack(QtWidgets.QWidget):
             tint.setAlpha(38)
             painter.fillRect(header, tint)
         painter.fillRect(QtCore.QRect(INDENT, y + 6, 3, LANE_H - 12), color)
+        if index < 9:
+            painter.setPen(QtGui.QColor(C["faint"]))
+            painter.drawText(QtCore.QRect(INDENT + 6, y, 16, LANE_H),
+                             Qt.AlignVCenter | Qt.AlignLeft, str(index + 1))
+        if index < 9:
+            painter.setPen(QtGui.QColor(C["faint"]))
+            painter.drawText(QtCore.QRect(INDENT + 6, y, 16, LANE_H),
+                             Qt.AlignVCenter | Qt.AlignLeft, str(index + 1))
 
         font = painter.font()
         font.setBold(active)
@@ -471,7 +495,7 @@ class LaneStack(QtWidgets.QWidget):
         painter.setPen(QtGui.QColor(C["text"] if active else C["muted"]))
         count_text = str(len(marks))
         count_w = metrics.horizontalAdvance(count_text) + 16
-        name_rect = QtCore.QRect(INDENT + 10, y, HEADER_W - count_w - INDENT - 20, LANE_H)
+        name_rect = QtCore.QRect(INDENT + 24, y, HEADER_W - count_w - INDENT - 38, LANE_H)
         painter.drawText(name_rect, Qt.AlignVCenter | Qt.AlignLeft,
                          metrics.elidedText(lane["name"], Qt.ElideRight, name_rect.width()))
         badge = QtCore.QRect(HEADER_W - count_w - 8, y + 8, count_w, LANE_H - 16)
@@ -495,7 +519,8 @@ class LaneStack(QtWidgets.QWidget):
                              band_color)
 
         involved = preview[3] if preview and preview[2] == lane["id"] else set()
-        for mark in marks:
+        ordered = sorted(marks, key=lambda m: (-(m["offset"] - m["onset"]), m["onset"]))
+        for mark in ordered:
             x0 = self._x(mark["onset"])
             x1 = max(x0 + 3, self._x(mark["offset"]))
             selected = mark["id"] == self._selected
@@ -514,8 +539,10 @@ class LaneStack(QtWidgets.QWidget):
                 painter.setBrush(Qt.NoBrush)
                 painter.setPen(QtGui.QPen(QtGui.QColor(C["surface"]), 2, Qt.DashLine))
                 painter.drawRoundedRect(rect, 3, 3)
+            hovered = mark["id"] == self._hover
             painter.setPen(QtGui.QPen(color.darker(150) if not C["is_dark"]
-                                      else color.lighter(130), 2 if selected else 1))
+                                      else color.lighter(130),
+                                      3 if hovered else (2 if selected else 1)))
             painter.setBrush(Qt.NoBrush)
             painter.drawRoundedRect(rect, 3, 3)
             if rect.width() > 52:

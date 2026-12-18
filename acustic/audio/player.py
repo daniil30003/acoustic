@@ -74,7 +74,10 @@ def file_duration(path):
                 return wf.getnframes() / float(rate)
     except Exception:
         pass
-    return None
+    try:
+        return float(read_wav(path).duration) or None
+    except Exception:
+        return None
 
 
 def _enum_value(cls, group, name):
@@ -224,6 +227,10 @@ class AudioPlayer(QtCore.QObject):
         self._end = wanted
         self._loop = bool(loop)
 
+        if self._backend == "system" and self._end is None:
+            self.errorOccurred.emit("Не удалось определить длительность файла — "
+                                    "системный плеер не остановится сам")
+            return False
         if self._end is not None and self._end - self._start < 0.02:
             return False
 
@@ -259,6 +266,8 @@ class AudioPlayer(QtCore.QObject):
             self._sd_stream = None
         if self._backend == "system":
             self._system_stop()
+        self._sd_index = [0]
+        self._sd_data = None
         self._playing = False
         if was:
             self.playingChanged.emit(False)
@@ -272,7 +281,8 @@ class AudioPlayer(QtCore.QObject):
         elif self._backend == "sounddevice":
             value = self._start + self._sd_index[0] / float(max(1, self._sd_sr))
         elif self._backend == "system":
-            value = self._start + self._clock.elapsed() / 1000.0
+            value = self._start + (self._clock.elapsed() / 1000.0
+                                   if self._clock.isValid() else 0.0)
         else:
             value = 0.0
         if self._end is not None:

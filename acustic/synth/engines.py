@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-Три движка комнаты: pyroom, gpurir, custom.
+Три движка комнаты: pyroom, gpurir, ism_custom.
 
-Движки — симуляторы пользователя из папки simulators/ (интерфейс AcousticSimulator:
+Движки — симуляторы из папки simulators/ (интерфейс AcousticSimulator:
 simulate(trajectory, max_order, **kwargs) -> список RIR формы (num_mics, num_samples)
 на каждый шаг траектории). Адаптер находит классы по именам, строит
 RoomConfig / MicrophoneArray / SourceTrajectory из данных сцены и приводит
@@ -20,7 +20,7 @@ from ..sampling.space import absorption_from_reflect
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 CLASS_HINTS = (
-    ("custom", ("customraytracing", "raytracing", "custom")),
+    ("ism_custom", ("ismcustom", "ism_custom", "ism")),
     ("gpurir", ("gpurir", "gpu")),
     ("pyroom", ("pyroomacoustics", "pyroom", "pra")),
 )
@@ -209,5 +209,5 @@ def make_engines():
     return [
         _SimulatorEngine("pyroom", "pyroomacoustics, метод изображений (CPU)"),
         _SimulatorEngine("gpurir", "gpuRIR, гибрид ISM + диффузный хвост (GPU)"),
-        _SimulatorEngine("custom", "твоя трассировка лучей: предподсчёт + онлайн"),
+        _SimulatorEngine("ism_custom", "ism_custom: предподсчёт + онлайн, по микрофонам"),
     ]

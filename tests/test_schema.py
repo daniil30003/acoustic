@@ -25,7 +25,7 @@ class TestSchema(unittest.TestCase):
         data["representatives"][0]["extra_field"] = 1
         q = Project.from_dict(data)
         self.assertEqual(q.room.bins, 2)
-        self.assertEqual(q.synth.engine, "builtin")
+        self.assertEqual(q.synth.engine, type(q.synth)().engine)
 
     def test_leaf_classes_and_descendants(self):
         p = Project()

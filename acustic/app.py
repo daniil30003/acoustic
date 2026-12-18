@@ -10,10 +10,41 @@ from .ui import theme
 from .ui.main_window import MainWindow
 
 
+_TRANSLATORS = []
+
+
+def _install_ru_translators(app):
+    """Русские стандартные кнопки Qt: Да, Нет, ОК, Отмена."""
+    from pathlib import Path as _Path
+    from .qt import QtCore
+    dirs = []
+    try:
+        dirs.append(QtCore.QLibraryInfo.path(QtCore.QLibraryInfo.TranslationsPath))
+    except Exception:
+        try:
+            dirs.append(QtCore.QLibraryInfo.location(QtCore.QLibraryInfo.TranslationsPath))
+        except Exception:
+            pass
+    try:
+        dirs.append(str(_Path(QtCore.__file__).resolve().parent / "translations"))
+    except Exception:
+        pass
+    for name in ("qtbase_ru", "qt_ru"):
+        for directory in dirs:
+            if not directory:
+                continue
+            translator = QtCore.QTranslator(app)
+            if translator.load(name + ".qm", directory):
+                app.installTranslator(translator)
+                _TRANSLATORS.append(translator)
+                break
+
+
 def main(argv=None):
     argv = list(sys.argv if argv is None else argv)
     enable_high_dpi()
     app = QtWidgets.QApplication(argv)
+    _install_ru_translators(app)
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(__version__)
     app.setOrganizationName(APP_NAME)

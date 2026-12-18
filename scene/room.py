@@ -30,7 +30,7 @@ class Room:
         n_a = int(self.size_x / self.patch_size)
         n_b = int(self.size_y / self.patch_size)
         self.walls.append(Wall(
-            normal=Vector3(0, 0, 1),  # БЫЛО (0, 0, -1)
+            normal=Vector3(0, 0, 1),
             fixed_axis=2,
             fixed_value=0.0,
             live_axes=[0, 1],
@@ -46,7 +46,7 @@ class Room:
 
         # Потолок (z=size_z) — нормаль ВНУТРЬ (ВНИЗ)
         self.walls.append(Wall(
-            normal=Vector3(0, 0, -1),  # БЫЛО (0, 0, 1)
+            normal=Vector3(0, 0, -1),
             fixed_axis=2,
             fixed_value=self.size_z,
             live_axes=[0, 1],
@@ -64,7 +64,7 @@ class Room:
         n_a = int(self.size_y / self.patch_size)
         n_b = int(self.size_z / self.patch_size)
         self.walls.append(Wall(
-            normal=Vector3(1, 0, 0),  # БЫЛО (-1, 0, 0)
+            normal=Vector3(1, 0, 0),
             fixed_axis=0,
             fixed_value=0.0,
             live_axes=[1, 2],
@@ -80,7 +80,7 @@ class Room:
 
         # Стена x=size_x — нормаль ВНУТРЬ (-X)
         self.walls.append(Wall(
-            normal=Vector3(-1, 0, 0),  # БЫЛО (1, 0, 0)
+            normal=Vector3(-1, 0, 0),
             fixed_axis=0,
             fixed_value=self.size_x,
             live_axes=[1, 2],
@@ -98,7 +98,7 @@ class Room:
         n_a = int(self.size_x / self.patch_size)
         n_b = int(self.size_z / self.patch_size)
         self.walls.append(Wall(
-            normal=Vector3(0, 1, 0),  # БЫЛО (0, -1, 0)
+            normal=Vector3(0, 1, 0),
             fixed_axis=1,
             fixed_value=0.0,
             live_axes=[0, 2],
@@ -114,7 +114,7 @@ class Room:
 
         # Стена y=size_y — нормаль ВНУТРЬ (-Y)
         self.walls.append(Wall(
-            normal=Vector3(0, -1, 0),  # БЫЛО (0, 1, 0)
+            normal=Vector3(0, -1, 0),
             fixed_axis=1,
             fixed_value=self.size_y,
             live_axes=[0, 2],

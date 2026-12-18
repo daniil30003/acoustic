@@ -46,15 +46,29 @@ class TestImportModes(unittest.TestCase):
         self.assertEqual(self.controller.collection_root(collection).resolve(),
                          self.dataset.resolve())
 
-    def test_sidecar_written_next_to_source(self):
-        rec = self.controller.add_recording_from_file(self.dataset / "one.wav", copy=False)
-        rep = self.controller.project.representatives[0]
-        self.controller.add_marking(rec.id, rep.id, 0.05, 0.2)
-        sidecar.sync_all(self.controller)
-        work = self.dataset / "one.txt"
-        self.assertTrue(work.is_file())
-        self.assertFalse((self.dataset / "one.csv").is_file())
-        self.assertIn("\t", work.read_text(encoding="utf-8-sig"))
+    def test_annotations_in_project_not_source(self):
+        import tempfile, wave
+        from pathlib import Path
+        import numpy as np
+        from acustic.model.project import ProjectController
+        from acustic.io import annotations, sidecar
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            src = root / "data" / "rec.wav"
+            src.parent.mkdir(parents=True, exist_ok=True)
+            with wave.open(str(src), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(8000)
+                wf.writeframes(np.zeros(8000, dtype="<i2").tobytes())
+            c = ProjectController()
+            c.create(root / "proj", demo=True)
+            rec = c.add_recording_from_file(src, copy=False)
+            rep = c.project.representatives[0]
+            c.add_marking(rec.id, rep.id, 0.1, 0.5)
+            sidecar.sync_all(c)
+            self.assertFalse(src.with_suffix(".txt").exists())
+            self.assertTrue(annotations.annotation_path(c, rec).is_file())
 
     def test_copy_import_duplicates_into_assets(self):
         rec = self.controller.add_recording_from_file(self.dataset / "two.wav", copy=True)

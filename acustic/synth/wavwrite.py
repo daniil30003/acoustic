@@ -2,11 +2,13 @@
 """Запись многоканального WAV стандартной библиотекой."""
 
 import wave
+from pathlib import Path
 
 
 def write_wav(path, channels, sample_rate):
     if not channels:
         raise ValueError("Нет каналов для записи")
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
     count = len(channels)
     length = len(channels[0])
     with wave.open(str(path), "wb") as wf:

@@ -17,17 +17,17 @@ class NewClassDialog(QtWidgets.QDialog):
     def __init__(self, controller, suggested="", parent=None):
         super().__init__(parent)
         self.controller = controller
-        self.setWindowTitle("Новый класс")
+        self.setWindowTitle("Новая группа")
         self.resize(420, 150)
         layout = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
         self.name_edit = QtWidgets.QLineEdit(suggested)
         self.parent_combo = QtWidgets.QComboBox()
-        self.parent_combo.addItem("(корневой класс)", "")
+        self.parent_combo.addItem("(без родителя)", "")
         for cid, path in (controller.class_items() if controller.is_open else []):
             self.parent_combo.addItem(path, cid)
         form.addRow("Название:", self.name_edit)
-        form.addRow("Родитель:", self.parent_combo)
+        form.addRow("Внутри группы:", self.parent_combo)
         layout.addLayout(form)
         buttons = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -62,17 +62,17 @@ class MappingDialog(QtWidgets.QDialog):
 
         layout = QtWidgets.QVBoxLayout(self)
         intro = QtWidgets.QLabel(
-            "В CSV встретились метки, которых нет среди представителей. "
-            "Укажите представителя и класс. Класс можно создать прямо здесь — "
-            "например, Animals для Dog и Cat — и назначить его сразу нескольким строкам. "
+            "В CSV встретились метки, которых нет среди классов. "
+            "Укажите класс (метку) и, при желании, группу. Группу можно создать здесь — "
+            "например, Animals для Dog и Cat — и назначить её сразу нескольким строкам. "
             "Ответ запомнится: следующие файлы с той же меткой импортируются без вопросов.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
         tools = QtWidgets.QHBoxLayout()
-        self.btn_new_class = QtWidgets.QPushButton("Создать класс…")
+        self.btn_new_class = QtWidgets.QPushButton("Создать группу…")
         tools.addWidget(self.btn_new_class)
-        tools.addWidget(QtWidgets.QLabel("Класс для выделенных строк:"))
+        tools.addWidget(QtWidgets.QLabel("Группа для выделенных строк:"))
         self.bulk_combo = QtWidgets.QComboBox()
         self.bulk_combo.setMinimumWidth(220)
         tools.addWidget(self.bulk_combo)
@@ -83,7 +83,7 @@ class MappingDialog(QtWidgets.QDialog):
 
         self.table = QtWidgets.QTableWidget()
         self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels(["Метка из CSV", "Интервалов", "Представитель", "Класс"])
+        self.table.setHorizontalHeaderLabels(["Метка из CSV", "Интервалов", "Класс (метка)", "Группа"])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
@@ -140,10 +140,10 @@ class MappingDialog(QtWidgets.QDialog):
         current = selected if selected is not None else combo.currentData()
         combo.blockSignals(True)
         combo.clear()
-        combo.addItem("Без класса", "")
+        combo.addItem("Без группы", "")
         for cid, path in self._class_items():
             combo.addItem(path, cid)
-        combo.addItem("＋ Создать класс по имени метки", NEW_CLASS)
+        combo.addItem("＋ Создать группу по имени метки", NEW_CLASS)
         index = combo.findData(current)
         combo.setCurrentIndex(index if index >= 0 else 0)
         combo.blockSignals(False)

@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Сборка архива датасета."""
+"""Сборка архива датасета. Единый источник содержимого ZIP.
+
+Рендеры берутся с диска (exports/renders), а не из project.jobs: вкладка
+«Синтез» пишет файлы напрямую, поэтому скан диска — единственный надёжный
+источник. Вкладка «Экспорт» делегирует build_zip отсюда.
+"""
 
 import json
 import zipfile
@@ -17,12 +22,35 @@ COMPONENTS = [
     ("coverage", "coverage_report.json", "достигнутое покрытие выборки"),
     ("coverage_text", "coverage.txt", "отчёт о покрытии простыми словами"),
     ("project", "project.json", "полный проект для восстановления"),
-    ("renders", "renders/*", "многоканальные WAV, events.csv, manifest.json"),
+    ("renders", "renders/*", "многоканальные WAV, превью, events.csv, manifest.json"),
     ("readme", "README.txt", "описание датасета и соглашений"),
 ]
 
 DEFAULT_SELECTION = {key: True for key, _, _ in COMPONENTS}
 NAME_BY_KEY = {key: name for key, name, _ in COMPONENTS}
+
+
+def renders_dir(controller):
+    return Path(controller.folder) / "exports" / "renders"
+
+
+def render_files(controller):
+    """Все файлы рендеров с диска: (имя в архиве, путь)."""
+    renders = renders_dir(controller)
+    out = []
+    if not renders.is_dir():
+        return out
+    for path in sorted(renders.iterdir()):
+        if path.is_file() and path.suffix in (".wav", ".csv", ".json"):
+            out.append(("renders/" + path.name, path))
+    return out
+
+
+def rendered_scene_count(controller):
+    renders = renders_dir(controller)
+    if not renders.is_dir():
+        return 0
+    return len([p for p in renders.glob("*.wav") if not p.name.endswith("_mic1.wav")])
 
 
 def readme_text(controller):
@@ -39,7 +67,7 @@ def readme_text(controller):
         "Записей: {}".format(stats["recordings"]),
         "Разметки: {}".format(stats["markings"]),
         "Сцен в плане: {}".format(len((project.plan or {}).get("scenes", []))),
-        "Готовых рендеров: {}".format(len([j for j in project.jobs if j.get("status") == "done"])),
+        "Готовых рендеров: {}".format(rendered_scene_count(controller)),
         "",
         "Модель: класс -> представитель -> разметка на записи.",
         "  recordings.csv       recording_id,file,duration_s,sample_rate,license,note",
@@ -102,15 +130,7 @@ def _string_components(controller, selection):
 def _render_files(controller, selection):
     if not selection.get("renders"):
         return []
-    files = []
-    for job in controller.project.jobs:
-        if job.get("status") != "done":
-            continue
-        for key in ("wav", "events", "manifest"):
-            path = (job.get("files") or {}).get(key)
-            if path and Path(path).is_file():
-                files.append(("renders/" + Path(path).name, Path(path)))
-    return files
+    return render_files(controller)
 
 
 def component_sizes(controller, selection):

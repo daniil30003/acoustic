@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Единое дерево классов и представителей. Минимум полей: только имя."""
+"""Классы (метки) и плоские группы проекта. Минимум полей: только имя."""
 
 from ..qt import QtWidgets, QtGui, Qt
+from .ask import yes_no
 
-PALETTE = ["#1f6feb", "#c2410c", "#15803d", "#7c3aed",
-           "#b91c1c", "#0e7490", "#a16207", "#be185d"]
 
 
 def _color_for(class_id):
@@ -26,8 +25,8 @@ class TreeTab(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
 
         bar = QtWidgets.QHBoxLayout()
-        self.btn_add_class = QtWidgets.QPushButton("Добавить класс")
-        self.btn_add_rep = QtWidgets.QPushButton("Добавить представителя")
+        self.btn_add_class = QtWidgets.QPushButton("Добавить группу")
+        self.btn_add_rep = QtWidgets.QPushButton("Добавить класс")
         self.btn_rename = QtWidgets.QPushButton("Переименовать")
         self.btn_delete = QtWidgets.QPushButton("Удалить")
         for btn in (self.btn_add_class, self.btn_add_rep, self.btn_rename, self.btn_delete):
@@ -42,9 +41,6 @@ class TreeTab(QtWidgets.QWidget):
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         layout.addWidget(self.tree, 1)
 
-        self.hint = QtWidgets.QLabel("")
-        self.hint.setWordWrap(True)
-        layout.addWidget(self.hint)
 
         self.btn_add_class.clicked.connect(self.add_class)
         self.btn_add_rep.clicked.connect(self.add_representative)
@@ -58,11 +54,11 @@ class TreeTab(QtWidgets.QWidget):
 
     def _context_menu(self, point):
         menu = QtWidgets.QMenu(self)
-        menu.addAction("Добавить класс", self.add_class)
-        menu.addAction("Добавить представителя", self.add_representative)
+        menu.addAction("Добавить группу", self.add_class)
+        menu.addAction("Добавить класс", self.add_representative)
         menu.addSeparator()
         menu.addAction("Переименовать", self.rename_selected)
-        menu.addAction("Назначить класс…", self.assign_class)
+        menu.addAction("Назначить группу…", self.assign_class)
         menu.addAction("Удалить", self.delete_selected)
         menu.exec_(self.tree.viewport().mapToGlobal(point))
 
@@ -75,7 +71,7 @@ class TreeTab(QtWidgets.QWidget):
         return item.data(0, Qt.UserRole)
 
     def _class_context(self):
-        """Класс, внутри которого создаём новый узел."""
+        """Группа, внутри которой создаём новый класс."""
         if not self.controller.is_open:
             return ""
         selected = self._selected()
@@ -90,7 +86,6 @@ class TreeTab(QtWidgets.QWidget):
     def refresh(self):
         self.tree.clear()
         if not self.controller.is_open:
-            self.hint.setText("Проект не открыт.")
             self._update_buttons()
             return
 
@@ -132,7 +127,7 @@ class TreeTab(QtWidgets.QWidget):
         orphans = [r for r in project.representatives if not r.class_id]
         if orphans:
             group = QtWidgets.QTreeWidgetItem(self.tree)
-            group.setText(0, "Без класса")
+            group.setText(0, "Без группы")
             group.setData(0, Qt.UserRole, ("unassigned", ""))
             group.setForeground(0, QtGui.QBrush(QtGui.QColor("#6b7280")))
             for rep in sorted(orphans, key=lambda r: r.name.lower()):
@@ -141,16 +136,13 @@ class TreeTab(QtWidgets.QWidget):
                 item.setData(0, Qt.UserRole, ("rep", rep.id))
 
         self.tree.expandAll()
-        self.hint.setText("Классов: {}   ·   Представителей: {}.   "
-                          "Листья дерева — представители: их выбирают при разметке.".format(
-                              len(project.classes), len(project.representatives)))
         self._update_buttons()
 
     def _update_buttons(self):
         opened = self.controller.is_open
         selected = self._selected() is not None
         self.btn_add_class.setEnabled(opened)
-        self.btn_add_rep.setEnabled(opened and bool(self._class_context()))
+        self.btn_add_rep.setEnabled(opened)
         self.btn_rename.setEnabled(opened and selected)
         self.btn_delete.setEnabled(opened and selected)
 
@@ -165,11 +157,11 @@ class TreeTab(QtWidgets.QWidget):
             return
         parent = self._class_context()
         project = self.controller.project
-        title = "Новый класс"
-        label = "Название класса:"
+        title = "Новая группа"
+        label = "Название группы:"
         if parent:
             node = project.find_class(parent)
-            label = "Название класса внутри «{}»:".format(node.name if node else parent)
+            label = "Название группы внутри «{}»:".format(node.name if node else parent)
         name, ok = QtWidgets.QInputDialog.getText(self, title, label)
         if not ok or not name.strip():
             return
@@ -186,14 +178,10 @@ class TreeTab(QtWidgets.QWidget):
         if not self.controller.is_open:
             return
         parent = self._class_context()
-        if not parent:
-            QtWidgets.QMessageBox.information(
-                self, "Нет класса", "Сначала выберите класс, внутри которого создать представителя.")
-            return
-        node = self.controller.project.find_class(parent)
-        name, ok = QtWidgets.QInputDialog.getText(
-            self, "Новый представитель",
-            "Название представителя внутри «{}»:".format(node.name if node else parent))
+        node = self.controller.project.find_class(parent) if parent else None
+        label = ("Название класса (метки) внутри «{}»:".format(node.name)
+                 if node is not None else "Название класса (метки):")
+        name, ok = QtWidgets.QInputDialog.getText(self, "Новый класс", label)
         if not ok or not name.strip():
             return
         try:
@@ -231,13 +219,13 @@ class TreeTab(QtWidgets.QWidget):
     def assign_class(self):
         selected = self._selected()
         if selected is None or selected[0] != "rep":
-            QtWidgets.QMessageBox.information(self, "Нет представителя",
-                                              "Выберите представителя в дереве.")
+            QtWidgets.QMessageBox.information(self, "Нет класса",
+                                              "Выберите класс в дереве.")
             return
-        items = [("Без класса", "")] + [(path, cid) for cid, path in self.controller.class_items()]
+        items = [("Без группы", "")] + [(path, cid) for cid, path in self.controller.class_items()]
         labels = [name for name, _ in items]
-        label, ok = QtWidgets.QInputDialog.getItem(self, "Класс представителя",
-                                                 "Класс:", labels, 0, False)
+        label, ok = QtWidgets.QInputDialog.getItem(self, "Группа класса",
+                                                 "Группа:", labels, 0, False)
         if not ok:
             return
         class_id = items[labels.index(label)][1]
@@ -261,20 +249,17 @@ class TreeTab(QtWidgets.QWidget):
             subtree = project.descendants(identifier)
             reps = [r for r in project.representatives if r.class_id in subtree]
             markings = sum(len(project.markings_of_representative(r.id)) for r in reps)
-            text = ("Удалить класс «{}» и всё внутри него?\n\n"
-                    "Классов: {}\nПредставителей: {}\nОтметок разметки: {}").format(
+            text = ("Удалить группу «{}» и все её классы?\n\n"
+                    "Групп: {}\nКлассов: {}\nОтметок разметки: {}").format(
                         node.name, len(subtree), len(reps), markings)
         else:
             node = project.find_representative(identifier)
             if node is None:
                 return
             markings = len(project.markings_of_representative(identifier))
-            text = "Удалить представителя «{}»?\n\nОтметок разметки: {}".format(node.name, markings)
+            text = "Удалить класс «{}»?\n\nОтметок разметки: {}".format(node.name, markings)
 
-        answer = QtWidgets.QMessageBox.question(
-            self, "Удаление", text + "\n\nДействие можно отменить.",
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
-        if answer != QtWidgets.QMessageBox.Yes:
+        if not yes_no(self, "Удаление", text + "\n\nДействие можно отменить."):
             return
         try:
             if kind == "class":

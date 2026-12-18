@@ -237,13 +237,10 @@ class ProjectController:
             return {"removed": 0}
         self._push("Удаление класса")
         removed = set(self.project.descendants(class_id))
-        self.ensure_class("unassigned", "Без класса")
         rep_ids = {r.id for r in self.project.representatives if r.class_id in removed}
         for rep in self.project.representatives:
             if rep.class_id in removed:
-                rep.class_id = "unassigned"
-        self.project.markings = [m for m in self.project.markings
-                                 if m.representative_id not in rep_ids or True]
+                rep.class_id = ""
         self.project.classes = [c for c in self.project.classes if c.id not in removed]
         self.project.scenarios = [s for s in self.project.scenarios
                                   if not any(cid in removed for cid in s.classes)]

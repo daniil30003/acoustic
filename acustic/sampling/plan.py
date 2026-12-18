@@ -2,20 +2,22 @@
 """
 План примеров.
 
-Деление по звукам: обучение / проверка / экзамен — непересекающиеся наборы
-представителей, каждая включённая часть получает хотя бы один звук.
-Экзамен дополнительно получает свои комнаты и свои стороны вокруг микрофона.
-Комбинации собираются по всем классам сценария: один, два или три звука.
+Комнаты задаются одним числом; сцены раскладываются по ним непрерывными блоками,
+чтобы предподсчёт движка окупался. Поглощение задаётся отдельно для стен, пола и
+потолка. Источник задаётся расстоянием до сетки и высотой относительно неё.
+Разбиение по звукам: обучение / проверка / экзамен, каждая часть получает звук.
 """
 
 import itertools
 import math
 from random import Random
 
-from .space import room_cells, room_pool
+from .space import absorption_from_reflect, room_pool, t60_from_absorption
 
 SPLITS = ("train", "val", "test")
 MARGIN = 0.35
+SECTORS = 12
+MAX_PATH_POINTS = 64
 
 
 def max_instances_for_budget(budget, class_count):
@@ -42,6 +44,10 @@ def _clamp(value, low, high):
     return min(high, max(low, value))
 
 
+def _lerp(a, b, t):
+    return a + (b - a) * t
+
+
 def split_shares(project):
     sp = project.sampling
     values = {"train": max(0.0, float(sp.split_train)),
@@ -54,7 +60,6 @@ def split_shares(project):
 
 
 def split_counts(n, shares):
-    """Раскладывает n звуков по частям; включённая часть не остаётся пустой."""
     counts = {key: 0 for key in SPLITS}
     active = [key for key in SPLITS if shares.get(key, 0.0) > 0.0]
     if n <= 0 or not active:
@@ -76,6 +81,34 @@ def split_counts(n, shares):
     return counts
 
 
+def _pinned_components(project):
+    """Классы, связанные одной смесью, должны жить в одной части разбиения."""
+    parent = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for scenario in project.scenarios:
+        pinned = [c for c in scenario.classes
+                  if project.find_representative(c) is not None]
+        for other in pinned[1:]:
+            union(pinned[0], other)
+    buckets = {}
+    for rep in project.representatives:
+        if rep.id in parent:
+            buckets.setdefault(find(rep.id), []).append(rep.id)
+    return [ids for ids in buckets.values() if len(ids) > 1]
+
+
 def _build_splits(project, rng):
     shares = split_shares(project)
     splits = {}
@@ -94,6 +127,14 @@ def _build_splits(project, rng):
             index += 1
     for rep in project.representatives:
         splits.setdefault(rep.id, "train")
+    for ids in _pinned_components(project):
+        votes = {}
+        for rid in ids:
+            part = splits.get(rid, "train")
+            votes[part] = votes.get(part, 0) + 1
+        chosen = max(SPLITS, key=lambda p: (votes.get(p, 0), -SPLITS.index(p)))
+        for rid in ids:
+            splits[rid] = chosen
     return splits
 
 
@@ -118,9 +159,52 @@ def usable_representatives(project, class_id):
     return [r for r in project.representatives_of(class_id) if r.id in marked]
 
 
+def build_rooms(room, seed):
+    """Комнаты одной ручкой. Поглощение: стены / пол / потолок отдельно.
+
+    Порядок abs6 — [x0, x1, y0, y1, пол, потолок]: его ждут gpuRIR,
+    pyroom и ism_custom.apply_perwall.
+    """
+    count = int(getattr(room, "rooms_count", 0) or 0)
+    if count <= 0:
+        return room_pool(room, seed=seed)
+    rng = Random(seed + 101)
+    motions = list(room.motions) or ["static"]
+    w0 = float(getattr(room, "reflect_min", 0.35))
+    w1 = float(getattr(room, "reflect_max", 0.75))
+    f0 = float(getattr(room, "floor_reflect_min", 0.80))
+    f1 = float(getattr(room, "floor_reflect_max", 0.95))
+    c0 = float(getattr(room, "ceiling_reflect_min", 0.40))
+    c1 = float(getattr(room, "ceiling_reflect_max", 0.70))
+    rooms = []
+    for i in range(count):
+        t = (i + 0.5) / count
+        dims = [
+            round(_clamp(_lerp(room.x_min, room.x_max, t) + rng.uniform(-0.2, 0.2), 2.2, 60.0), 2),
+            round(_clamp(_lerp(room.y_min, room.y_max, 1.0 - t) + rng.uniform(-0.2, 0.2), 2.2, 60.0), 2),
+            round(_clamp(rng.uniform(room.z_min, room.z_max), 2.2, 30.0), 2),
+        ]
+        walls = rng.uniform(min(w0, w1), max(w0, w1))
+        floor = rng.uniform(min(f0, f1), max(f0, f1))
+        ceil = rng.uniform(min(c0, c1), max(c0, c1))
+        abs6 = [round(1.0 - walls, 4)] * 4 + [round(1.0 - floor, 4), round(1.0 - ceil, 4)]
+        mean = sum(abs6) / 6.0
+        motion = motions[i % len(motions)]
+        rooms.append({
+            "id": "r{:03d}".format(i),
+            "cell": "cell_{}_{}_{}".format(int(dims[0] // 2), int(dims[1] // 2), motion),
+            "motion": motion,
+            "dims": dims,
+            "reflect": round(walls, 3),
+            "t60": round(t60_from_absorption(dims, mean), 3),
+            "abs6": abs6,
+        })
+    return rooms
+
+
 def _conditions(project, pool, seed):
     sp = project.sampling
-    sectors = list(range(max(4, int(sp.azimuth_sectors))))
+    sectors = list(range(max(4, int(getattr(sp, "azimuth_sectors", SECTORS)))))
     held_out = bool(getattr(sp, "test_new_conditions", True))
     if held_out and len(pool) >= 2:
         shuffled = list(pool)
@@ -142,41 +226,60 @@ def _conditions(project, pool, seed):
             "held_out": bool(separate)}
 
 
-def _direction(azimuth_deg, elevation_deg):
-    az, el = math.radians(azimuth_deg), math.radians(elevation_deg)
-    return (math.cos(az) * math.cos(el), math.sin(az) * math.cos(el), math.sin(el))
-
-
-def _room_limit(center, direction, dims):
-    """Сколько метров можно пройти по лучу, не выходя из комнаты."""
+def _horizontal_limit(center, azimuth_deg, dims):
+    az = math.radians(azimuth_deg)
+    dx, dy = math.cos(az), math.sin(az)
     limits = []
-    for i in range(3):
-        component = direction[i]
-        if abs(component) < 1e-9:
+    for i, comp in ((0, dx), (1, dy)):
+        if abs(comp) < 1e-9:
             continue
-        edge = dims[i] - MARGIN if component > 0 else MARGIN
-        available = (edge - center[i]) / component
+        edge = dims[i] - MARGIN if comp > 0 else MARGIN
+        available = (edge - center[i]) / comp
         if available > 0:
             limits.append(available)
     return min(limits) if limits else 0.0
 
 
-def _path(center, direction, distance, limit, motion, duration):
-    """Движение вдоль луча: сторона и высота не меняются, звук остаётся в комнате."""
-    headroom = max(0.0, limit - distance)
-    if motion == "static":
-        amplitude = 0.0
-    elif motion == "linear":
-        amplitude = min(1.2, 0.25 * duration, headroom + distance * 0.35)
-    else:
-        amplitude = min(0.8, 0.15 * duration, headroom + distance * 0.25)
+def _source_point(center, azimuth_deg, distance, height, dims):
+    """Расстояние до сетки + высота относительно неё -> точка внутри комнаты."""
+    distance = max(0.25, float(distance))
+    dz = _clamp(float(height), -0.95 * distance, 0.95 * distance)
+    dz = _clamp(dz, MARGIN - center[2], dims[2] - MARGIN - center[2])
+    radius = math.sqrt(max(0.0, distance * distance - dz * dz))
+    radius = min(radius, _horizontal_limit(center, azimuth_deg, dims))
+    az = math.radians(azimuth_deg)
+    return [center[0] + radius * math.cos(az),
+            center[1] + radius * math.sin(az),
+            center[2] + dz], radius, dz
 
-    def at(t):
-        offset = amplitude * (t - 0.5)
-        current = _clamp(distance + offset, 0.25, max(0.25, limit))
-        return [round(center[i] + direction[i] * current, 3) for i in range(3)]
 
-    return [at(0.5)] if motion == "static" else [at(0.0), at(0.5), at(1.0)]
+def _path(center, azimuth_deg, radius, dz, dims, motion, duration, speed, step):
+    if motion == "static" or duration <= 0:
+        point, _r, _z = _source_point(center, azimuth_deg,
+                                      math.hypot(radius, dz), dz, dims)
+        return [[round(v, 3) for v in point]]
+    count = int(_clamp(round(duration / max(0.005, step)), 2, MAX_PATH_POINTS))
+    travel = max(0.0, float(speed) * float(duration))
+    az = math.radians(azimuth_deg)
+    along = (math.cos(az), math.sin(az))
+    side = (-math.sin(az), math.cos(az))
+    points = []
+    for i in range(count):
+        t = i / float(count - 1)
+        shift = travel * (t - 0.5)
+        r = radius + shift
+        lateral = 0.0
+        if motion == "walk":
+            lateral = 0.25 * travel * math.sin(2.0 * math.pi * t)
+        r = max(0.25, r)
+        r = min(r, _horizontal_limit(center, azimuth_deg, dims))
+        x = center[0] + r * along[0] + lateral * side[0]
+        y = center[1] + r * along[1] + lateral * side[1]
+        x = _clamp(x, MARGIN, dims[0] - MARGIN)
+        y = _clamp(y, MARGIN, dims[1] - MARGIN)
+        z = _clamp(center[2] + dz, MARGIN, dims[2] - MARGIN)
+        points.append([round(x, 3), round(y, 3), round(z, 3)])
+    return points
 
 
 def build_plan(project):
@@ -187,27 +290,33 @@ def build_plan(project):
 
     splits = _build_splits(project, Random(seed + 17))
     shares = split_shares(project)
-    pool = room_pool(room, seed=seed)
+    pool = build_rooms(room, seed)
     cond = _conditions(project, pool, seed)
-    cells = room_cells(room)
+    sectors_count = max(4, int(getattr(sp, "azimuth_sectors", SECTORS)))
 
-    room_decks = {"main": _deck(cond["main_rooms"], rng),
-                  "test": _deck(cond["test_rooms"], rng)}
+    room_order = list(pool)
+    rng.shuffle(room_order)
+    main_order = [r for r in room_order if r in cond["main_rooms"]] or list(cond["main_rooms"])
+    test_order = [r for r in room_order if r in cond["test_rooms"]] or list(cond["test_rooms"])
     sector_decks = {"main": _deck(cond["main_sectors"], rng),
                     "test": _deck(cond["test_sectors"], rng)}
-    cell_deck = _deck(cells, rng)
 
     scenarios = [s for s in project.scenarios
                  if s.mass > 0 and all(usable_representatives(project, c) for c in s.classes)]
     total_mass = sum(s.mass for s in scenarios) or 1.0
-    sectors_count = max(4, int(sp.azimuth_sectors))
+    expected = sum(int(round(sp.budget * s.mass / total_mass)) for s in scenarios) or 1
+    fill = _clamp(float(getattr(sp, "fill", 0.7)), 0.1, 1.0)
+    speed = float(getattr(sp, "motion_speed", 0.6))
+    step = float(getattr(sp, "motion_step", 0.05))
+    h0 = float(getattr(sp, "height_min", -0.6))
+    h1 = float(getattr(sp, "height_max", 0.8))
 
     scenes = []
     per_scenario = {}
     pair_stats = {}
     usage = {rep.id: 0 for rep in project.representatives}
     rep_cell = {}
-    cell_counts = {}
+    room_counts = {}
     class_sector = {}
     seen_split = {}
     split_scenes = {key: 0 for key in SPLITS}
@@ -219,11 +328,8 @@ def build_plan(project):
         for part in SPLITS:
             per_class = [[r for r in usable_representatives(project, c)
                           if splits.get(r.id) == part] for c in scenario.classes]
-            if any(not group for group in per_class):
-                combos[part] = []
-            else:
-                combos[part] = [list(item) for item in itertools.product(*per_class)]
-
+            combos[part] = ([] if any(not g for g in per_class)
+                            else [list(item) for item in itertools.product(*per_class)])
         weights = {part: shares[part] if combos[part] else 0.0 for part in SPLITS}
         counts = _allocate(requested, weights)
         info = {"classes": list(scenario.classes), "requested": requested,
@@ -231,10 +337,15 @@ def build_plan(project):
         decks = {part: _deck(combos[part], rng) for part in SPLITS}
         repeats = {}
         total_combos = sum(len(combos[part]) for part in SPLITS)
+        overlap = float(getattr(scenario, "overlap", -1.0))
+        if overlap < 0:
+            overlap = float(getattr(sp, "overlap", 0.45))
+        overlap = _clamp(overlap, 0.0, 1.0)
 
         for part in SPLITS:
             info["by_split"][part] = counts[part]
             group = "test" if part == "test" and cond["held_out"] else "main"
+            order = test_order if group == "test" else main_order
             for _ in range(counts[part]):
                 combo = next(decks[part], None)
                 if combo is None:
@@ -242,17 +353,15 @@ def build_plan(project):
                 key = "+".join(rep.id for rep in combo)
                 repeats[key] = repeats.get(key, 0) + 1
 
-                cell = next(cell_deck)
-                room_entry = dict(next(room_decks[group]))
+                index = min(len(order) - 1, len(scenes) * len(order) // max(1, expected))
+                room_entry = dict(order[max(0, index)])
                 room_entry["held_out"] = (group == "test")
-                cell_counts[cell["id"]] = cell_counts.get(cell["id"], 0) + 1
+                room_counts[room_entry["id"]] = room_counts.get(room_entry["id"], 0) + 1
                 dims = room_entry["dims"]
                 center = [dims[0] / 2.0, dims[1] / 2.0, dims[2] / 2.0]
 
                 sources = []
-                poly = min(len(combo), max(1, int(sp.max_polyphony)))
-                for s_index in range(poly):
-                    rep = combo[s_index]
+                for s_index, rep in enumerate(combo):
                     markings = project.markings_of_representative(rep.id)
                     marking = rng.choice(markings)
                     recording = project.find_recording(marking.recording_id)
@@ -260,28 +369,28 @@ def build_plan(project):
 
                     sector = next(sector_decks[group])
                     azimuth = (sector + rng.random() * 0.85) * 360.0 / sectors_count
-                    elevation = rng.uniform(sp.elevation_min, sp.elevation_max)
-                    direction = _direction(azimuth, elevation)
-                    limit = _room_limit(center, direction, dims)
-                    distance = max(0.25, min(rng.uniform(sp.distance_min, sp.distance_max),
-                                             limit))
-                    path = _path(center, direction, distance, limit,
-                                 room_entry["motion"], sp.scene_duration)
+                    distance = rng.uniform(sp.distance_min, sp.distance_max)
+                    height = rng.uniform(min(h0, h1), max(h0, h1))
+                    point, radius, dz = _source_point(center, azimuth, distance, height, dims)
+                    path = _path(center, azimuth, radius, dz, dims,
+                                 room_entry["motion"], sp.scene_duration, speed, step)
                     middle = path[len(path) // 2]
+                    actual = math.sqrt(sum((middle[i] - center[i]) ** 2 for i in range(3)))
+                    elevation = (math.degrees(math.asin(_clamp(dz / max(actual, 1e-6), -1.0, 1.0)))
+                                 if actual > 1e-6 else 0.0)
                     doa = {"azimuth": round(azimuth % 360.0, 2),
                            "elevation": round(elevation, 2),
-                           "distance": round(distance, 3)}
-                    distances.append(distance)
+                           "distance": round(actual, 3)}
+                    distances.append(actual)
 
-                    length = min(sp.scene_duration * 0.7, clip_len)
+                    length = min(sp.scene_duration * fill, clip_len)
                     if s_index == 0:
                         onset = round(rng.random() * sp.scene_duration * 0.2, 3)
                     else:
                         base = sources[0]["onset"]
-                        shift = -length * 0.4 if rng.random() < sp.overlap else length * 0.9
-                        onset = round(_clamp(base + shift, 0.0,
+                        prev = sources[0]["offset"] - base
+                        onset = round(_clamp(base + prev * (1.0 - overlap), 0.0,
                                              max(0.0, sp.scene_duration - length)), 3)
-
                     sources.append({
                         "representative_id": rep.id,
                         "class_id": rep.class_id,
@@ -328,7 +437,7 @@ def build_plan(project):
         }
         per_scenario[scenario.id] = info
 
-    need = len(project.representatives) * len(cells)
+    need = len(project.representatives) * len({r["cell"] for r in pool})
     uses = [usage[r.id] for r in project.representatives]
     split_members = {key: 0 for key in SPLITS}
     for value in splits.values():
@@ -358,8 +467,8 @@ def build_plan(project):
         },
         "representative_cell": {"total": need, "covered": len(rep_cell),
                                 "coverage": (len(rep_cell) / float(need)) if need else 1.0},
-        "room_cells": {"total": len(cells), "pool": len(pool),
-                       "min_scenes": min(cell_counts.values()) if cell_counts else 0},
+        "room_cells": {"total": len({r["cell"] for r in pool}), "pool": len(pool),
+                       "min_scenes": min(room_counts.values()) if room_counts else 0},
         "class_angle_deviation": round(max_deviation, 4),
         "splits": split_members,
         "split_scenes": split_scenes,

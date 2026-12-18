@@ -30,16 +30,20 @@ class TestDoubleClick(unittest.TestCase):
         self.assertAlmostEqual(decision["onset"], 4.75)
         self.assertAlmostEqual(decision["offset"], 5.25)
 
-    def test_focused_clip_double_click_focuses(self):
-        focused = {"id": "f1", "onset": 3.0, "offset": 4.0}
-        decision = resolve_double((0.0, 0.0), (3.5, 3.5), 3.5, focused, [], 8.0)
-        self.assertEqual(decision["kind"], "focus")
-        self.assertEqual(decision["mark_id"], "f1")
+    def test_double_click_on_focused_plays(self):
+        from acustic.ui.hittest import resolve_double
+        focused = {"id": "big", "onset": 0.0, "offset": 8.0}
+        decision = resolve_double((0.0, 0.0), (0.0, 0.0), 4.0, focused, [focused], 8.0)
+        self.assertEqual(decision["kind"], "play")
+        self.assertEqual(decision["mark_id"], "big")
 
-    def test_existing_mark_focuses(self):
-        decision = resolve_double((0.0, 0.0), (1.6, 1.6), 1.6, None, MARKS, 8.0)
-        self.assertEqual(decision["kind"], "focus")
-        self.assertEqual(decision["mark_id"], "m2")
+    def test_double_click_on_existing_plays(self):
+        from acustic.ui.hittest import resolve_double
+        marks = [{"id": "m", "onset": 1.0, "offset": 6.0}]
+        decision = resolve_double((0.0, 0.0), (0.0, 0.0), 3.0, None, marks, 10.0)
+        self.assertEqual(decision["kind"], "play")
+        self.assertEqual(decision["mark_id"], "m")
+        self.assertEqual((decision["onset"], decision["offset"]), (1.0, 6.0))
 
     def test_empty_space_creates_clamped_window(self):
         decision = resolve_double((0.0, 0.0), (0.05, 0.05), 0.05, None, [], 8.0)
