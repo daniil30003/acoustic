@@ -1,8 +1,10 @@
-"""Обёртка под интерфейс проекта: предподсчёт на микрофон + ускоренный онлайн."""
+"""Обёртка под интерфейс проекта: предподсчёт на микрофон + ускоренный онлайн (fused)."""
 import numpy as np
 from .config import TracingConfig, adaptive_params
-from .precompute import build_room, build_table
+from .precompute import build_room, _table_for_mic
+from .geometry import RoomGeometry
 from .online import Tracer
+from .fused import simulate_fused
 
 
 def _mic_list(arr):
@@ -20,17 +22,18 @@ class ISMSimulator:
         self.patch_size = float(patch_size or ps)
         self.energy_threshold = float(energy_threshold or thr)
         self.room = build_room(dims, a, self.patch_size, abs6)
+        self.geom = RoomGeometry(self.room)
         self.tracers = []; self.precompute_time = 0.0
         for m in _mic_list(mic_array):
-            geom, tbl, dt = build_table(self.room, m, self.energy_threshold, a)
+            tbl, dt = _table_for_mic(self.room, m, self.energy_threshold)
             self.precompute_time += dt
-            self.tracers.append(Tracer(geom, tbl, m, self.cfg))
+            self.tracers.append(Tracer(self.geom, tbl, m, self.cfg))
 
     def simulate(self, trajectory, **kw):
         pos = np.asarray(trajectory.positions, float).reshape(-1, 3)
         fs = int(trajectory.sample_rate)
         dur = float(kw.get("tmax") or trajectory.step_duration * pos.shape[0])
-        per = [t.rirs(pos, fs, dur) for t in self.tracers]
-        return [np.stack([p[k] for p in per], 0) for k in range(pos.shape[0])]
+        return simulate_fused(self.tracers, pos, fs, dur)
 
-    def get_name(self): return "ism_custom"
+    def get_name(self):
+        return "ism_custom"

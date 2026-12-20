@@ -12,7 +12,7 @@ class TracingConfig:
     backend: str = "numpy"            # 'numpy' | 'cupy'
     chunk_positions: int = 256        # позиций за батч (память vs скорость)
     include_direct: bool = True       # прямой путь (порядок 0)
-    first_bounce_absorption: bool = True
+    first_bounce_absorption: bool = False  # предподсчёт уже включает (1-alpha) первого патча
     spherical_spreading: bool = False  # экспериментальный 1/r (по умолчанию выкл)
     key_order: Optional[str] = None   # 'ab'|'ba'|None=авто
     grid_mode: str = "fast"           # 'fast'|'exact' (exact только для сверки)

@@ -2,7 +2,7 @@
   "name": "Тестовый проект",
   "version": 2,
   "created": "2026-12-07T03:33:17",
-  "modified": "2026-12-18T14:18:02",
+  "modified": "2026-12-19T12:54:35",
   "classes": [
     {
       "id": "music",
@@ -837,7 +837,7 @@
     "motion_step": 0.05
   },
   "synth": {
-    "engine": "pyroom",
+    "engine": "ism_custom",
     "sample_rate": 24000,
     "ir_duration": 1.4,
     "max_order": 2,

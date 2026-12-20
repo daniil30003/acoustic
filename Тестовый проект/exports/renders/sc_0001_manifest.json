@@ -1,6 +1,6 @@
 {
   "scene_id": "sc_0001",
-  "engine": "pyroom",
+  "engine": "ism_custom",
   "sample_rate": 24000,
   "duration": 6.0,
   "time_step": 0.05,

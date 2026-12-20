@@ -16,11 +16,9 @@ from .config import TracingConfig, SPEED_OF_SOUND
 from .geometry import RoomGeometry
 from .table import PathTable
 
-
 @dataclass
 class Hit:
     time: float; energy: float; distance: float
-
 
 def build_rir_from_hits(hits, fs, dur):
     n = int(round(dur * fs)); r = np.zeros(n, np.float32)
@@ -29,23 +27,19 @@ def build_rir_from_hits(hits, fs, dur):
         if 0 <= k < n: r[k] += np.sqrt(h.energy)
     return r
 
-
 def _as_xyz(p):
     if hasattr(p, "x"): return np.array([float(p.x), float(p.y), float(p.z)])
     return np.asarray(p, float).reshape(3)
 
-
 def _np(x):
     """device -> host."""
     return x.get() if hasattr(x, "get") else np.asarray(x)
-
 
 def _as_dev(x, xp):
     """host или device -> device (без неявной конверсии cupy->numpy)."""
     if hasattr(x, "get"):
         return x if xp is not np else np.asarray(x.get())
     return xp.asarray(np.asarray(x, float))
-
 
 class Tracer:
     """Онлайн для одного микрофона. backend='numpy'|'cupy'."""
@@ -70,7 +64,9 @@ class Tracer:
         self.nu = self.xp.asarray(gm["nu"]); self.nv = self.xp.asarray(gm["nv"])
         self.goff = self.xp.asarray(gm["goff"])
         self.flatgrid = self.xp.asarray(self.geom.flatgrid)
-        self.key_order = self.cfg.key_order or self._detect_key_order()
+        # 'ab' — физически верный порядок ключей (цепь mic->...->B->A);
+        # автопроба выбирала 'ba' и давала неверные задержки.
+        self.key_order = self.cfg.key_order or "ab"
         sk, st, cn = self.table.view(self.key_order)
         self.sk = self.xp.asarray(sk); self.st = self.xp.asarray(st); self.cn = self.xp.asarray(cn)
         self.td = self.xp.asarray(self.table.dist); self.te = self.xp.asarray(self.table.energy)
@@ -92,9 +88,11 @@ class Tracer:
     def _second(self, S):
         xp = self.xp; T = S.shape[0]
         ti_l, aa_l, bb_l, d0_l = [], [], [], []
-        err = np.errstate(divide="ignore", invalid="ignore") if xp is np else contextlib.nullcontext()
         for w, idx in zip(self.walls, self.wp):
             if idx.size == 0: continue
+            # numpy>=2.0: экземпляр np.errstate одноразовый (повторный вход запрещён),
+            # поэтому создаём контекст заново для каждой стены.
+            err = np.errstate(divide="ignore", invalid="ignore") if xp is np else contextlib.nullcontext()
             Pw = idx.size; a = w["a"]; v1 = w["v1"]
             O = self.centers[idx]
             d = O[None, :, :] - S[:, None, :]
@@ -168,8 +166,9 @@ class Tracer:
         xp = self.xp
         pos = _as_dev(positions, xp).reshape(-1, 3)
         n = int(round(dur * fs)); out = []
-        for s in range(0, pos.shape[0], self.cfg.chunk_positions):
-            blk = pos[s:s + self.cfg.chunk_positions]
+        chunk = self.cfg.chunk_positions if xp is np else max(self.cfg.chunk_positions, pos.shape[0])
+        for s in range(0, pos.shape[0], chunk):
+            blk = pos[s:s + chunk]
             ti, dist, energy = self.paths(blk)
             r = xp.zeros((blk.shape[0], n), xp.float32)
             if ti.size:
@@ -187,8 +186,10 @@ class Tracer:
                 good = (ds >= 0) & (ds < n)
                 amp = (1.0 / xp.maximum(dd, 1e-6)) if self.cfg.spherical_spreading else xp.ones_like(dd)
                 r[xp.arange(blk.shape[0])[good], ds[good]] += amp[good].astype(xp.float32)
-            out.append(_np(r))
-        return np.concatenate(out, 0)
+            out.append(r if xp is not np else _np(r))
+        if xp is np:
+            return np.concatenate(out, 0)
+        return _np(xp.concatenate(out, 0))
 
     # ---------- совместимый API ----------
     def trace_for_position(self, p):
@@ -224,6 +225,5 @@ class Tracer:
         return dict(method="ism_custom", backend=self.cfg.backend, patches=self.P,
                     pairs=self.table.num_pairs, paths=self.table.num_paths,
                     key_order=self.key_order, config=self.cfg.__dict__)
-
 
 FastISM = Tracer  # алиас
