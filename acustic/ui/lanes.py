@@ -48,6 +48,7 @@ class LaneStack(QtWidgets.QWidget):
         self._selected = None
         self._active = None
         self._snap = None
+        self._mark_mode = "drag"
         self._drag = None
         self._hover = None
         self._hover = None
@@ -140,6 +141,18 @@ class LaneStack(QtWidgets.QWidget):
 
     def set_snap(self, step):
         self._snap = float(step) if step and float(step) > 0 else None
+
+    # ---------- режим разметки ----------
+
+    def mark_mode(self):
+        """Текущий режим разметки: 'drag' (по умолчанию) или 'two_click'."""
+        return self._mark_mode
+
+    def set_mark_mode(self, mode):
+        """'drag' — протяжка ЛКМ; 'two_click' — два клика.
+        Неизвестные значения игнорируются (остаётся прежний)."""
+        if mode in ("drag", "two_click"):
+            self._mark_mode = mode
 
     def _snapped(self, value):
         if self._snap:

@@ -53,7 +53,7 @@ class TestNestedPriority(unittest.TestCase):
 
     def test_click_without_drag_seeks(self):
         text = (ROOT / "acustic" / "ui" / "waveform.py").read_text(encoding="utf-8")
-        self.assertIn('if mode == "create":', text)
+        self.assertNotIn('if mode == "create":', text)
         self.assertIn("self.seekRequested.emit(time)", text)
 
 class TestPlayerBounds(unittest.TestCase):

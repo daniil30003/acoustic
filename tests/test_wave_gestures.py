@@ -26,7 +26,7 @@ class TestPressAction(unittest.TestCase):
         self.assertEqual(press_action("m", "move", True, False), "select")
 
     def test_empty_creates(self):
-        self.assertEqual(press_action("", None, False, False), "create")
+        self.assertEqual(press_action("", None, False, False), "select")
 
     def test_body_moves(self):
         self.assertEqual(press_action("m", "move", False, False), "move")
@@ -69,7 +69,7 @@ class TestWaveWiring(unittest.TestCase):
 
     def test_edit_modes_present(self):
         self.assertIn("self._mode = action", self.text)
-        for mode in ("create", "select", "scrub"):
+        for mode in ("select", "scrub"):
             self.assertIn('self._mode = "{}"'.format(mode), self.text)
         move = body(self.text, "_move", "_release")
         for mode in ("move", "copy", "left", "right"):
@@ -79,7 +79,7 @@ class TestWaveWiring(unittest.TestCase):
         self.assertIn("_pan_start", body(self.text, "_middle", "_press"))
 
     def test_create_emits_signal(self):
-        self.assertIn("self.createRequested.emit(a, b)", self.text)
+        self.assertNotIn("self.createRequested.emit(a, b)", self.text)
 
     def test_copy_signal(self):
         self.assertIn("markingCopied = Signal(str, float, float)", self.text)

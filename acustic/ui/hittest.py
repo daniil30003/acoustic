@@ -81,7 +81,7 @@ def menu_actions(has_selection, mark_id="", has_clipboard=False, has_audio=True)
 
 
 def press_action(mark_id, mode, shift, on_ruler, copy=False):
-    """Единое правило для волны и дорожек: пусто -> создать, занято -> править."""
+    """Единое правило: пусто -> выделить (протяжкой), занято -> править."""
     if on_ruler:
         return "scrub"
     if shift:
@@ -90,7 +90,7 @@ def press_action(mark_id, mode, shift, on_ruler, copy=False):
         if mode in ("left", "right"):
             return mode
         return "copy" if copy else "move"
-    return "create"
+    return "select"
 
 
 def merge_span(marks, lane, onset, offset, ignore=None, tol=0.001):

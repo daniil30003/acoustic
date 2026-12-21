@@ -162,7 +162,6 @@ class WaveformView(QtWidgets.QWidget):
         self._origin = (0.0, 0.0)
         self._preview = None
         self._drag_start = 0.0
-        self._create_preview = None
         self._drag_mark = None
         self._drag_lane = ""
         self._hover_mark = None
@@ -517,7 +516,6 @@ class WaveformView(QtWidgets.QWidget):
         time = self._snapped(self._clamp(time))
         self._press_selection = self._selection
         self._preview = None
-        self._create_preview = None
         shift = bool(modifiers & Qt.ShiftModifier) if modifiers is not None else False
         copy = bool(modifiers & Qt.ControlModifier) if modifiers is not None else False
         on_ruler = self._head_hit(x, y)
@@ -545,11 +543,6 @@ class WaveformView(QtWidgets.QWidget):
             self._drag_start = time
             self.set_selection(time, time)
             cursor = Qt.CrossCursor
-        elif action == "create":
-            self._mode = "create"
-            self._drag_start = time
-            self._create_preview = (time, time)
-            cursor = Qt.CrossCursor
         else:
             self._mode = action
             self._drag_mark = best["id"]
@@ -574,8 +567,6 @@ class WaveformView(QtWidgets.QWidget):
             return
         if self._mode == "select":
             self.set_selection(min(self._drag_start, time), max(self._drag_start, time))
-        elif self._mode == "create":
-            self._create_preview = (min(self._drag_start, time), max(self._drag_start, time))
         elif self._mode in ("move", "copy"):
             onset, offset = self._origin
             length = offset - onset
@@ -609,15 +600,7 @@ class WaveformView(QtWidgets.QWidget):
             else:
                 self.set_selection(min(self._drag_start, time), max(self._drag_start, time))
             return
-        if mode == "create":
-            a, b = sorted((self._drag_start, time))
-            self._create_preview = None
-            if b - a >= 0.01:
-                self.createRequested.emit(a, b)
-            else:
-                self.set_playhead(time)
-                self.seekRequested.emit(time)
-        elif mode in ("move", "copy", "left", "right") and self._preview:
+        if mode in ("move", "copy", "left", "right") and self._preview:
             onset, offset = self._preview
             mark_id = self._drag_mark
             self._preview = None
@@ -840,24 +823,6 @@ class WaveformView(QtWidgets.QWidget):
             if self._mode in ("move", "copy", "left", "right"):
                 self._bubble(painter, rect.center().x(), rect.bottom() - 22,
                              "{:.3f} → {:.3f}  ·  {:.3f} с".format(onset, offset, offset - onset))
-        if self._mode == "create" and self._create_preview:
-            a, b = self._create_preview
-            if b - a >= 0.002:
-                x0, x1 = self._px(a), self._px(b)
-                top = self._py(1.05) + RULER_H + 2
-                bottom = self._py(-1.05)
-                rect = QtCore.QRect(min(x0, x1), top, max(2, abs(x1 - x0)),
-                                    max(10, bottom - top))
-                color = QtGui.QColor(C["success"])
-                fill = QtGui.QColor(color)
-                fill.setAlpha(46)
-                painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
-                painter.setBrush(fill)
-                painter.setPen(QtGui.QPen(color, 2, Qt.DashLine))
-                painter.drawRoundedRect(rect, 4, 4)
-                painter.setRenderHint(QtGui.QPainter.Antialiasing, False)
-                self._bubble(painter, rect.center().x(), rect.top() + 6,
-                             "{:.3f} → {:.3f}  ·  {:.3f} с".format(a, b, b - a))
         if self._mode == "select":
             a, b = self._selection
             if b - a >= 0.005:

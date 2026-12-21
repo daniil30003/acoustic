@@ -8,7 +8,8 @@ from ..audio.wavio import read_wav, WavReadError
 from ..audio.segment import energy_intervals
 from ..io import sidecar, originals
 from . import theme
-from .mapping import MappingDialog
+from .mapping import MappingDialog, NewClassDialog
+from ..model.naming import slugify
 from .ask import yes_no
 from .waveform import WaveformView, class_color, HAVE_PYQTGRAPH
 from . import icons
@@ -32,6 +33,104 @@ def _editing_focus():
     return isinstance(widget, (QtWidgets.QLineEdit, QtWidgets.QPlainTextEdit,
                                QtWidgets.QTextEdit, QtWidgets.QAbstractSpinBox,
                                QtWidgets.QComboBox))
+
+
+class PickClassDialog(QtWidgets.QDialog):
+    """Выбор элемента класса (представителя) или создание нового класса.
+
+    Используется из контекстного меню волны по выделению:
+    «Выделить как элемент класса…» -> диалог -> создание маркинга.
+    """
+
+    def __init__(self, controller, parent=None):
+        super().__init__(parent)
+        self.controller = controller
+        self._result_id = ""
+        self.setWindowTitle("Выделить как элемент класса")
+        self.resize(480, 340)
+
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addWidget(QtWidgets.QLabel("Выберите класс (элемент):"))
+
+        self.list = QtWidgets.QListWidget()
+        self.list.itemDoubleClicked.connect(lambda *_: self._accept())
+        layout.addWidget(self.list, 1)
+
+        self._fill()
+
+        bottom = QtWidgets.QHBoxLayout()
+        self.btn_new = QtWidgets.QPushButton("Новый класс…")
+        self.btn_new.clicked.connect(self._new_class)
+        bottom.addWidget(self.btn_new)
+        bottom.addStretch(1)
+        layout.addLayout(bottom)
+
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _fill(self):
+        self.list.clear()
+        project = self.controller.project
+        if not project:
+            return
+        for rep in self._representatives():
+            cls = project.find_class(rep.class_id) if rep.class_id else None
+            text = "{} / {}".format(cls.name if cls else "(без класса)", rep.name)
+            item = QtWidgets.QListWidgetItem(text)
+            item.setData(Qt.UserRole, rep.id)
+            self.list.addItem(item)
+        if self.list.count():
+            self.list.setCurrentRow(0)
+
+    def _representatives(self):
+        def order(rep):
+            cls = self.controller.project.find_class(rep.class_id) if rep.class_id else None
+            return (0 if cls is not None else 1,
+                    (cls.name if cls else "").lower(),
+                    rep.name.lower())
+        return sorted(self.controller.project.representatives, key=order)
+
+    def _accept(self):
+        item = self.list.currentItem()
+        if item is None:
+            QtWidgets.QMessageBox.warning(self, "Ошибка", "Выберите класс")
+            return
+        self._result_id = item.data(Qt.UserRole)
+        self.accept()
+
+    def _new_class(self):
+        dialog = NewClassDialog(self.controller, "", self)
+        accepted = dialog.exec() if hasattr(dialog, "exec") else dialog.exec_()
+        if accepted != QtWidgets.QDialog.Accepted:
+            return
+        name, parent_id = dialog.values()
+        existing = {c.id for c in self.controller.project.classes}
+        class_id = slugify(name, existing, fallback="class")
+        try:
+            self.controller.add_class(class_id, name, parent_id)
+        except Exception as exc:
+            QtWidgets.QMessageBox.critical(self, "Ошибка", str(exc))
+            return
+        try:
+            rep = self.controller.resolve_label(name, name, class_id, "", remember=False)
+        except Exception as exc:
+            QtWidgets.QMessageBox.critical(self, "Ошибка", str(exc))
+            return
+        if rep is None:
+            QtWidgets.QMessageBox.critical(
+                self, "Ошибка",
+                "Класс создан, но представитель не создан. "
+                "Откройте вкладку «Классы» и добавьте представителя вручную.")
+            return
+        ident = getattr(rep, "id", rep)
+        self._result_id = ident or ""
+        self.accept()
+
+    def result_id(self):
+        return self._result_id
 
 
 class MarkingTab(QtWidgets.QWidget):
@@ -890,8 +989,8 @@ class MarkingTab(QtWidgets.QWidget):
                 menu.addAction("Удалить",
                                lambda ident=mark_id: self.delete_marking(ident))
             elif key == "create_selection":
-                menu.addAction("Создать фрагмент из выделения",
-                               lambda a=start, b=end: self._create_fragment(a, b))
+                menu.addAction("Выделить как элемент класса…",
+                               lambda a=start, b=end: self._create_with_class_dialog(a, b))
             elif key == "play_selection":
                 menu.addAction("Проиграть выделение",
                                lambda a=start, b=end: self._play_range(a, b))
@@ -1178,6 +1277,23 @@ class MarkingTab(QtWidgets.QWidget):
             return
         self._focus_on(mark.id)
         self._after_change("Фрагмент создан")
+
+    def _create_with_class_dialog(self, onset, offset):
+        """ПКМ на выделении -> диалог выбора класса -> создание маркинга."""
+        if not self.controller.is_open:
+            return
+        if offset - onset < 0.01:
+            self._say("Слишком короткое выделение")
+            return
+        dialog = PickClassDialog(self.controller, self)
+        accepted = dialog.exec() if hasattr(dialog, "exec") else dialog.exec_()
+        if not accepted:
+            return
+        lane_id = dialog.result_id()
+        if not lane_id:
+            return
+        self.lanes.set_active(lane_id)
+        self._create_for(lane_id, span=(onset, offset))
 
     def create_from_selection(self):
         start, end = self.wave.selection()

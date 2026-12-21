@@ -11,3 +11,4 @@ _archive_*/
 build/
 dist/
 *.spec
+!packaging/*.spec

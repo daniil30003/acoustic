@@ -242,7 +242,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.settings["last_project"] = ""
             return
         self._refresh()
-        self.statusBar().showMessage("Открыт прошлый проект: " + folder, 6000)
+        self.statusBar().showMessage("Открыт прошлый проект: " + Path(folder).name, 6000)
 
     def _rebuild_recent(self):
         self.menu_recent.clear()
@@ -251,10 +251,12 @@ class MainWindow(QtWidgets.QMainWindow):
             action = self.menu_recent.addAction("(пусто)")
             action.setEnabled(False)
             return
-        for folder in recent:
-            action = self.menu_recent.addAction(Path(folder).name + "  —  " + folder)
-            action.setEnabled(Path(folder).is_dir())
-            action.triggered.connect(lambda checked=False, f=folder: self.open_folder(f))
+        for entry in recent:
+            path = app_settings.recent_path(entry)
+            name = app_settings.recent_name(entry)
+            action = self.menu_recent.addAction(name)
+            action.setEnabled(Path(path).is_dir())
+            action.triggered.connect(lambda checked=False, p=path: self.open_folder(p))
 
     # ---------- настройки ----------
 
@@ -356,7 +358,7 @@ class MainWindow(QtWidgets.QMainWindow):
         app_settings.push_recent(self.settings, folder)
         self.save_settings()
         self._refresh()
-        self.statusBar().showMessage("Проект открыт: " + str(folder), 6000)
+        self.statusBar().showMessage("Проект открыт: " + Path(folder).name, 6000)
 
     def on_new(self):
         folder = QtWidgets.QFileDialog.getExistingDirectory(
