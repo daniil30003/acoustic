@@ -1,0 +1,33 @@
+=== [5.0, 5.0, 3.0] a=0.25 ===
+  ism precompute 1st=0.3699s warm=0.3217s
+    online  3s  60pos: 1.227 ms/pos
+    online  5s 100pos: 1.194 ms/pos
+    online 20s 400pos: 1.508 ms/pos
+    correctness vs old: counts=True max_dt=0.00e+00s max_dE=0.00e+00
+    TDOA dev=0.695 samples pass=True
+    pyroom: 3s=39.113ms/pos, 5s=47.018ms/pos, 20s=38.633ms/pos
+    ism_cupy: 3s=3.296ms/pos, 5s=1.594ms/pos, 20s=0.792ms/pos
+    gpurir nb_img=[14, 14, 23] : 3s=0.954ms/pos, 5s=0.757ms/pos, 20s=0.685ms/pos
+=== [10.0, 10.0, 4.0] a=0.2 ===
+  ism precompute 1st=0.2868s warm=0.3409s
+    online  3s  60pos: 1.23 ms/pos
+    online  5s 100pos: 1.098 ms/pos
+    online 20s 400pos: 1.317 ms/pos
+    correctness vs old: counts=True max_dt=0.00e+00s max_dE=0.00e+00
+    TDOA dev=0.861 samples pass=True
+    pyroom: 3s=46.762ms/pos, 5s=55.769ms/pos, 20s=46.229ms/pos
+    ism_cupy: 3s=3.656ms/pos, 5s=2.362ms/pos, 20s=1.14ms/pos
+    gpurir nb_img=[7, 7, 18] : 3s=0.503ms/pos, 5s=0.496ms/pos, 20s=0.52ms/pos
+=== [40.0, 25.0, 15.0] a=0.05 ===
+  ism precompute 1st=0.8467s warm=0.9304s
+    online  3s  60pos: 2.103 ms/pos
+    online  5s 100pos: 2.276 ms/pos
+    online 20s 400pos: 2.55 ms/pos
+    correctness vs old: counts=True max_dt=4.44e-16s max_dE=0.00e+00
+    TDOA dev=0.689 samples pass=True
+    pyroom: 3s=54.754ms/pos, 5s=51.184ms/pos, 20s=52.247ms/pos
+    ism_cupy: 3s=3.684ms/pos, 5s=2.668ms/pos, 20s=1.049ms/pos
+    gpurir nb_img=[2, 3, 5] : 3s=0.568ms/pos, 5s=0.555ms/pos, 20s=0.558ms/pos
+
+JSON: C:\Users\danii\OneDrive\Р Р°Р±РѕС‡РёР№ СЃС‚РѕР»\Р’СЏС‚Р“РЈ\f,hf\tools\bench_report.json
+

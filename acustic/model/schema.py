@@ -96,6 +96,7 @@ class RoomSpec:
     bins: int = 2
     replicates: int = 3
     mic_radius: float = 0.05
+    per_engine: dict = field(default_factory=dict)
     rooms_count: int = 0
     floor_reflect_min: float = 0.80
     floor_reflect_max: float = 0.95
@@ -139,6 +140,15 @@ class SamplingSpec:
 
 
 @dataclass
+class MicArraySpec:
+    id: str
+    name: str = "Массив"
+    positions: list = field(default_factory=list)
+    direction: list = field(default_factory=lambda: [1.0, 0.0, 0.0])
+    anchor: list = field(default_factory=list)
+
+
+@dataclass
 class SynthSpec:
     engine: str = "ism_custom"
     sample_rate: int = 24000
@@ -148,6 +158,8 @@ class SynthSpec:
     mic_radius: float = 0.05
     noise_db: float = -46.0
     gain_db: float = -3.0
+    mic_array_id: str = "tetra4"
+    mic_scale: float = 1.0
 
 
 @dataclass
@@ -160,6 +172,7 @@ class Project:
     collections: list = field(default_factory=list)
     representatives: list = field(default_factory=list)
     recordings: list = field(default_factory=list)
+    mic_arrays: list = field(default_factory=list)
     markings: list = field(default_factory=list)
     aliases: dict = field(default_factory=dict)
     room: RoomSpec = field(default_factory=RoomSpec)
@@ -286,6 +299,8 @@ class Project:
                 - float(sampling_data.get("split_val", 0.15)))
         proj.sampling = SamplingSpec(**_pick(sampling_data, SamplingSpec))
         proj.synth = SynthSpec(**_pick(data.get("synth", {}), SynthSpec))
+        proj.mic_arrays = [MicArraySpec(**_pick(a, MicArraySpec))
+                           for a in data.get("mic_arrays", [])]
         proj.plan = data.get("plan") or {}
         proj.coverage = data.get("coverage") or {}
         proj.jobs = data.get("jobs") or []

@@ -1,81 +1,57 @@
+# -*- coding: utf-8 -*-
+"""Адаптер pyroomacoustics: метод зеркальных источников, поглощение по поверхностям."""
+
 import numpy as np
-from typing import List
-from core.acoustic_simulator import AcousticSimulator, RoomConfig, MicrophoneArray, SourceTrajectory
 import pyroomacoustics as pra
 
+ENGINE_ID = "pyroom"
+ENGINE_TITLE = "pyroomacoustics: метод изображений (CPU)"
+CONTRACT_VERSION = 1
 
-class PyRoomAcousticsSimulator(AcousticSimulator):
-    def __init__(self, room_config: RoomConfig, mic_array: MicrophoneArray):
-        super().__init__(room_config, mic_array)
-        self._last_room = None
+PARAMS = [
+    {"key": "max_order", "label": "Порядок отражений", "kind": "int",
+     "min": 1, "max": 12, "step": 1, "default": 10, "target": "simulate"},
+]
 
-    def _create_room(self, fs: int, max_order: int):
-        """Создаёт комнату с параметрами, адаптированными под размер"""
-        x, y, z = self.room_config.dimensions
-        absorption = self.room_config.absorption
+WALL_KEYS = ("west", "east", "south", "north", "floor", "ceiling")
 
-        # Материал только с поглощением (без scattering для скорости)
-        material = pra.Material(energy_absorption=absorption)
 
-        # Создаём комнату с ISM (без ray_tracing для скорости)
-        room = pra.ShoeBox(
-            [x, y, z],
-            fs=fs,
-            materials=material,
-            max_order=max_order,
-            ray_tracing=False,  # Отключаем для скорости
-            air_absorption=False,  # Отключаем для скорости
-        )
+def _materials(absorption, abs6):
+    if abs6 and len(abs6) == 6:
+        return {key: pra.Material(energy_absorption=float(value))
+                for key, value in zip(WALL_KEYS, abs6)}
+    return pra.Material(energy_absorption=float(absorption))
 
-        return room
 
-    def simulate(self, trajectory: SourceTrajectory, max_order: int = 15, **kwargs) -> List[np.ndarray]:
+class _Pra:
+    def __init__(self, room_config, mic_array, abs6=None):
+        self.room_config = room_config
+        self.mic_array = mic_array
+        self.abs6 = list(abs6) if abs6 and len(abs6) == 6 else None
+
+    def simulate(self, trajectory, max_order=15, **kwargs):
         fs = trajectory.sample_rate
-
-        # Создаём комнату ОДИН раз
-        room = self._create_room(fs, max_order)
-        self._last_room = room
-
-        # Добавляем микрофоны
-        mic_positions = self.mic_array.positions.T
-        mic_array_pra = pra.MicrophoneArray(mic_positions, fs)
-        room.add_microphone_array(mic_array_pra)
-
-        # Добавляем ВСЕ источники сразу
-        for source_pos in trajectory.positions:
-            room.add_source(source_pos.tolist())
-
-        # Считаем RIR для всех источников сразу
+        x, y, z = self.room_config.dimensions
+        room = pra.ShoeBox([float(x), float(y), float(z)], fs=fs,
+                           materials=_materials(self.room_config.absorption, self.abs6),
+                           max_order=int(max_order),
+                           ray_tracing=False, air_absorption=False)
+        room.add_microphone_array(pra.MicrophoneArray(self.mic_array.positions.T, fs))
+        for position in trajectory.positions:
+            room.add_source(np.asarray(position, float).tolist())
         room.compute_rir()
-
-        # Извлекаем RIR для каждого источника
-        all_rirs = []
         num_mics = self.mic_array.num_mics
-        num_sources = len(trajectory.positions)
-
-        for source_idx in range(num_sources):
-            max_len = max(len(room.rir[m][source_idx]) for m in range(num_mics))
-
-            rir_for_step = np.zeros((num_mics, max_len), dtype=np.float32)
+        out = []
+        for source in range(len(trajectory.positions)):
+            length = max(len(room.rir[m][source]) for m in range(num_mics))
+            step = np.zeros((num_mics, length), dtype=np.float32)
             for m in range(num_mics):
-                rir_m = room.rir[m][source_idx]
-                rir_for_step[m, :len(rir_m)] = rir_m
+                rir = room.rir[m][source]
+                step[m, :len(rir)] = rir
+            out.append(step)
+        return out
 
-            all_rirs.append(rir_for_step)
 
-        return all_rirs
-
-    def get_rt60(self) -> float:
-        """Возвращает RT60"""
-        if self._last_room is None:
-            return 0.0
-        try:
-            rt60 = self._last_room.rt60_theory()
-            if isinstance(rt60, (list, tuple)):
-                return rt60[0] if len(rt60) > 0 else 0.0
-            return float(rt60)
-        except Exception:
-            return 0.0
-
-    def get_name(self) -> str:
-        return "pyroomacoustics (ISM)"
+def create(room_config, mic_array, params=None):
+    values = dict(params or {})
+    return _Pra(room_config, mic_array, values.get("abs6"))

@@ -1,31 +1,47 @@
 # -*- coding: utf-8 -*-
 """
-Рендер сцены через единый контракт движка: engine.ir(...) -> список IR по микрофонам.
+Рендер сцены через контракт движка: engine.ir(...) -> список IR по микрофонам.
 
-Шум задаётся относительно сигнала: уровень берётся из SNR сцены и генерируется
-отдельно на каждый канал. Разметка сцен экспортируется покадрово — строка на
-шаг времени на каждый источник, включая неподвижные.
+Шум задаётся относительно сигнала по SNR сцены, отдельно на каждый канал.
+Выход: renders/<engine>/sc_XXXX.wav (+_mic1.wav) и покадровый sc_XXXX.csv.
+Метаданные всего набора: exports/scenes.csv и exports/dataset.json.
 """
 
 import csv
 import json
 import math
+import wave
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 
 from ..audio.wavio import read_wav
+from .arrays import FORWARD, place_array
 
 MIC_OFFSETS = [
     [1.0, 1.0, 1.0], [-1.0, -1.0, 1.0], [-1.0, 1.0, -1.0], [1.0, -1.0, -1.0],
 ]
 DEFAULT_TIME_STEP = 0.05
-EVENT_COLUMNS = ["time_step", "t", "class", "representative", "active",
+EVENT_COLUMNS = ["t", "class", "representative", "active",
                  "azimuth", "elevation", "distance", "x", "y", "z"]
+SCENE_COLUMNS = ["scene_id", "engine", "split", "scenario",
+                 "room_x", "room_y", "room_z",
+                 "abs_x0", "abs_x1", "abs_y0", "abs_y1", "abs_floor", "abs_ceiling",
+                 "t60", "motion", "held_out", "snr_db", "seed",
+                 "duration_s", "sample_rate", "sources", "mic_radius", "file"]
 
 
-def renders_dir(controller):
+def renders_dir(controller, engine_id=None):
     path = Path(controller.folder) / "exports" / "renders"
+    if engine_id:
+        path = path / str(engine_id)
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def exports_dir(controller):
+    path = Path(controller.folder) / "exports"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -33,6 +49,22 @@ def renders_dir(controller):
 def mic_positions(center, radius):
     norm = np.sqrt(3.0)
     return [[center[i] + off[i] * radius / norm for i in range(3)] for off in MIC_OFFSETS]
+
+
+def array_setup(scene, cfg):
+    """Массив и точка привязки для сцены; без массива — тетраэдр по радиусу."""
+    room = scene.get("room", {})
+    dims = room.get("dims", [0.0, 0.0, 0.0])
+    center = [float(dims[k]) / 2.0 for k in range(3)]
+    spec = cfg.get("mic_array") or {}
+    positions = spec.get("positions")
+    if not positions:
+        radius = float(cfg.get("mic_radius", 0.05))
+        return mic_positions(center, radius), center, None
+    anchor = [float(v) for v in (spec.get("anchor") or center)]
+    direction = spec.get("direction") or list(FORWARD)
+    scale = float(spec.get("scale", 1.0))
+    return place_array(positions, anchor, direction, scale), anchor, spec
 
 
 def _convolve(signal, ir):
@@ -80,7 +112,6 @@ def _path_positions(path, segments):
 
 
 def position_at(path, t, duration):
-    """Позиция источника на момент t: линейно вдоль ломаной траектории."""
     pts = [list(p) for p in (path or [])]
     if not pts:
         return [0.0, 0.0, 0.0]
@@ -119,7 +150,6 @@ class SceneRenderer:
         params = dict(self.cfg.get("engine_params") or {})
         params.setdefault("rir_duration", float(self.cfg.get("ir_duration", 1.0)))
         segments = max(1, int(self.cfg.get("motion_segments", 1)))
-        radius = float(self.cfg.get("mic_radius", 0.05))
         duration = float(scene.get("duration", 6.0))
         total = int(duration * sr)
         channels = [np.zeros(total, dtype=np.float64) for _ in MIC_OFFSETS]
@@ -128,7 +158,7 @@ class SceneRenderer:
         room = scene.get("room", {})
         dims = room.get("dims", [0.0, 0.0, 0.0])
         center = [float(dims[k]) / 2.0 for k in range(3)]
-        mics = mic_positions(center, radius)
+        mics, _anchor, _spec = array_setup(scene, self.cfg)
 
         for source in scene.get("sources", []):
             rec = self.controller.project.find_recording(source.get("recording_id", ""))
@@ -184,28 +214,28 @@ class SceneRenderer:
         return {"channels": out, "sample_rate": sr, "snr_db": snr}
 
 
-def write_events_csv(path, scene, time_step=None, sample_rate=None, class_names=None):
+def write_events_csv(path, scene, time_step=None, sample_rate=None,
+                     class_names=None, anchor=None):
     """Покадровая разметка: строка на шаг времени на каждый источник."""
     duration = float(scene.get("duration", 0.0))
-    times, step = frame_times(duration, scene.get("time_step") or time_step)
+    times, _step = frame_times(duration, scene.get("time_step") or time_step)
     room = scene.get("room", {})
     dims = room.get("dims", [0.0, 0.0, 0.0])
-    center = [float(dims[k]) / 2.0 for k in range(3)]
-    sources = scene.get("sources", [])
+    center = [float(v) for v in (anchor or [float(dims[k]) / 2.0 for k in range(3)])]
     names = class_names or {}
     with open(str(path), "w", encoding="utf-8", newline="") as fh:
         writer = csv.writer(fh, lineterminator="\n")
         writer.writerow(EVENT_COLUMNS)
         for t in times:
-            for index, source in enumerate(sources):
-                path_pts = source.get("path") or [source.get("position", center)]
-                pos = position_at(path_pts, t, duration)
+            for index, source in enumerate(scene.get("sources", [])):
+                pts = source.get("path") or [source.get("position", center)]
+                pos = position_at(pts, t, duration)
                 az, el, dist = doa_of(pos, center)
                 onset = float(source.get("onset", 0.0))
                 offset = float(source.get("offset", 0.0))
                 rid = source.get("representative_id", "")
                 writer.writerow([
-                    "{:.3f}".format(step), "{:.3f}".format(t),
+                    "{:.3f}".format(t),
                     names.get(rid, source.get("class_name", rid)),
                     index,
                     1 if onset <= t < offset else 0,
@@ -215,40 +245,88 @@ def write_events_csv(path, scene, time_step=None, sample_rate=None, class_names=
     return path
 
 
-def write_manifest(path, scene, cfg, engine_id, files, sample_rate, class_names=None):
-    duration = float(scene.get("duration", 0.0))
-    _times, step = frame_times(duration, scene.get("time_step") or cfg.get("time_step"))
+def _wav_info(path):
+    try:
+        with wave.open(str(path), "rb") as wf:
+            rate = wf.getframerate()
+            frames = wf.getnframes()
+            return int(rate), (frames / float(rate) if rate else 0.0)
+    except Exception:
+        return 0, 0.0
+
+
+def scene_row(scene, engine_id, wav_path, mic_radius):
     room = scene.get("room", {})
-    dims = room.get("dims", [0.0, 0.0, 0.0])
-    center = [float(dims[k]) / 2.0 for k in range(3)]
-    radius = float(cfg.get("mic_radius", 0.05))
-    names = class_names or {}
-    sources = []
-    for index, source in enumerate(scene.get("sources", [])):
-        item = dict(source)
-        item["representative"] = index
-        item["class_name"] = names.get(source.get("representative_id", ""),
-                                       source.get("representative_id", ""))
-        sources.append(item)
-    data = {
+    dims = list(room.get("dims", [0.0, 0.0, 0.0]))
+    abs6 = list(room.get("abs6", [0.0] * 6)) + [0.0] * 6
+    rate, duration = _wav_info(wav_path)
+    return {
         "scene_id": scene.get("id", ""),
         "engine": engine_id,
-        "sample_rate": sample_rate,
-        "duration": duration,
-        "time_step": step,
+        "split": scene.get("split", ""),
+        "scenario": "+".join(scene.get("classes", [])),
+        "room_x": dims[0], "room_y": dims[1], "room_z": dims[2],
+        "abs_x0": abs6[0], "abs_x1": abs6[1], "abs_y0": abs6[2],
+        "abs_y1": abs6[3], "abs_floor": abs6[4], "abs_ceiling": abs6[5],
+        "t60": room.get("t60", ""),
+        "motion": room.get("motion", ""),
+        "held_out": int(bool(room.get("held_out"))),
         "snr_db": scene.get("snr", ""),
-        "event_columns": EVENT_COLUMNS,
-        "config": cfg,
-        "room": room,
-        "microphones": {
-            "layout": "tetrahedron",
-            "radius": radius,
-            "center": center,
-            "positions": mic_positions(center, radius),
-            "channel_order": [0, 1, 2, 3],
-            "units": "m",
-        },
-        "sources": sources,
-        "files": {key: str(value) for key, value in (files or {}).items()},
+        "seed": scene.get("seed", ""),
+        "duration_s": round(duration, 3),
+        "sample_rate": rate,
+        "sources": len(scene.get("sources", [])),
+        "mic_radius": mic_radius,
+        "file": "renders/{}/{}".format(engine_id, Path(wav_path).name),
     }
-    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def rebuild_index(controller, mic_radius=0.05, mic_array=None):
+    """Пересобирает exports/scenes.csv и exports/dataset.json по файлам на диске."""
+    base = renders_dir(controller)
+    scenes = {s["id"]: s for s in (controller.project.plan or {}).get("scenes", [])}
+    rows, engines = [], []
+    for folder in sorted(p for p in base.iterdir() if p.is_dir()):
+        engines.append(folder.name)
+        for wav in sorted(folder.glob("*.wav")):
+            if wav.name.endswith("_mic1.wav"):
+                continue
+            scene = scenes.get(wav.stem)
+            if scene is None:
+                continue
+            rows.append(scene_row(scene, folder.name, wav, mic_radius))
+    out = exports_dir(controller)
+    with (out / "scenes.csv").open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=SCENE_COLUMNS, lineterminator="\n")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(row)
+    rates = sorted({r["sample_rate"] for r in rows if r["sample_rate"]})
+    data = {
+        "generated": datetime.now().isoformat(timespec="seconds"),
+        "project": controller.project.name,
+        "engines": engines,
+        "scenes": len(rows),
+        "sample_rates": rates,
+        "event_columns": EVENT_COLUMNS,
+        "scene_columns": SCENE_COLUMNS,
+        "time_base": "секунды от начала файла сцены",
+        "units": {"distance": "m", "angles": "deg", "time": "s"},
+        "coordinate_system": "правая, X вправо, Y вглубь, Z вверх; начало в углу комнаты",
+        "microphones": {
+            "name": (mic_array or {}).get("name", "Тетраэдр"),
+            "count": len((mic_array or {}).get("positions") or MIC_OFFSETS),
+            "radius": float(mic_radius),
+            "scale": float((mic_array or {}).get("scale", 1.0)),
+            "direction": (mic_array or {}).get("direction", [1.0, 0.0, 0.0]),
+            "anchor": (mic_array or {}).get("anchor") or [],
+            "channel_order": list(range(len((mic_array or {}).get("positions")
+                                            or MIC_OFFSETS))),
+            "offsets": (mic_array or {}).get("positions") or MIC_OFFSETS,
+            "position_rule": "привязка + поворот(направление) * масштаб * offsets",
+        },
+        "representative_rule": "индекс источника внутри сцены, с 0",
+    }
+    (out / "dataset.json").write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                                    encoding="utf-8")
+    return rows

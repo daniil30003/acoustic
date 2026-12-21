@@ -1,13 +1,5 @@
 # -*- coding: utf-8 -*-
-"""
-Три движка комнаты: pyroom, gpurir, ism_custom.
-
-Движки — симуляторы из папки simulators/ (интерфейс AcousticSimulator:
-simulate(trajectory, max_order, **kwargs) -> список RIR формы (num_mics, num_samples)
-на каждый шаг траектории). Адаптер находит классы по именам, строит
-RoomConfig / MicrophoneArray / SourceTrajectory из данных сцены и приводит
-результат к контракту ir() -> список IR по микрофонам.
-"""
+"""Реестр движков комнаты через объявление адаптера, а не имена классов."""
 
 import importlib.util
 import sys
@@ -16,15 +8,10 @@ from pathlib import Path
 import numpy as np
 
 from ..sampling.space import absorption_from_reflect
+from .contract import CONTRACT_VERSION, read_declaration, split_params, defaults, normalize_step
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-
-CLASS_HINTS = (
-    ("ism_custom", ("ismcustom", "ism_custom", "ism")),
-    ("gpurir", ("gpurir", "gpu")),
-    ("pyroom", ("pyroomacoustics", "pyroom", "pra")),
-)
-
+PREFERRED = ("pyroom", "gpurir", "ism_custom", "ism_custom_gpu")
 _DISCOVERED = None
 
 
@@ -35,7 +22,6 @@ def _ensure_root_on_path():
 
 
 def _discover():
-    """{engine_id: (cls, file)} и {file: error}."""
     _ensure_root_on_path()
     found, errors = {}, {}
     sim_dir = REPO_ROOT / "simulators"
@@ -53,20 +39,12 @@ def _discover():
         except Exception as exc:
             errors[path.name] = "{}: {}".format(type(exc).__name__, exc)
             continue
-        for name, obj in vars(module).items():
-            if not isinstance(obj, type):
-                continue
-            if not (hasattr(obj, "simulate") and hasattr(obj, "get_name")):
-                continue
-            if obj.__module__ != mod_name:
-                continue
-            low = name.lower()
-            for engine_id, hints in CLASS_HINTS:
-                if engine_id in found:
-                    continue
-                if any(h in low for h in hints):
-                    found[engine_id] = (obj, path.name)
-                    break
+        decl = read_declaration(module)
+        if decl is None:
+            errors[path.name] = "нет ENGINE_ID / create()"
+            continue
+        decl["file"] = path.name
+        found[decl["id"]] = decl
     return found, errors
 
 
@@ -75,6 +53,13 @@ def discovered():
     if _DISCOVERED is None:
         _DISCOVERED = _discover()
     return _DISCOVERED
+
+
+def engine_ids():
+    found, _ = discovered()
+    ordered = [i for i in PREFERRED if i in found]
+    ordered += sorted(i for i in found if i not in PREFERRED)
+    return ordered
 
 
 def _pad(irs):
@@ -89,25 +74,23 @@ def _pad(irs):
 
 
 class _SimulatorEngine:
-    id = ""
-    title = ""
-
-    def __init__(self, engine_id, title):
+    def __init__(self, engine_id, spec=None, errors=None):
         self.id = engine_id
-        self.title = title
+        self._spec = spec
+        self.title = (spec or {}).get("title", engine_id)
         self.reason = ""
-        self._cls = None
-        self._source = ""
         self._core = None
         self._cache = {}
-        found, errors = discovered()
-        entry = found.get(engine_id)
-        if entry is None:
-            detail = "; ".join("{}: {}".format(k, v) for k, v in sorted(errors.items()))
-            self.reason = "класс не найден в simulators/{}".format(
-                ("; ошибки импорта: " + detail) if detail else "")
+        if spec is None:
+            detail = "; ".join("{}: {}".format(k, v) for k, v in sorted((errors or {}).items()))
+            self.reason = "адаптер не найден в simulators/"
+            if detail:
+                self.reason += "; ошибки импорта: " + detail
             return
-        self._cls, self._source = entry
+        if int(spec.get("version", 0)) != CONTRACT_VERSION:
+            self.reason = "версия контракта {} (приложение ждёт {})".format(
+                spec.get("version"), CONTRACT_VERSION)
+            return
         try:
             _ensure_root_on_path()
             from core.acoustic_simulator import RoomConfig, MicrophoneArray, SourceTrajectory
@@ -119,34 +102,35 @@ class _SimulatorEngine:
         return "{}: {}".format(self.id, self.title)
 
     def available(self):
-        return not self.reason and self._cls is not None
+        return not self.reason and self._spec is not None
 
-    # ---------- построение объектов симулятора ----------
+    def params_schema(self):
+        return list((self._spec or {}).get("params", []))
 
-    def _room_config(self, RoomConfig, dims, alpha):
+    def default_params(self):
+        return defaults(self.params_schema())
+
+    def _room_config(self, cls, dims, alpha):
         try:
-            return RoomConfig(dimensions=list(dims), absorption=float(alpha))
+            return cls(dimensions=list(dims), absorption=float(alpha))
         except TypeError:
-            return RoomConfig(list(dims), float(alpha))
+            return cls(list(dims), float(alpha))
 
-    def _mic_array(self, MicrophoneArray, mics):
+    def _mic_array(self, cls, mics):
         positions = np.asarray(mics, dtype=float)
         try:
-            return MicrophoneArray(positions)
+            return cls(positions)
         except TypeError:
-            return MicrophoneArray(positions=positions)
+            return cls(positions=positions)
 
-    def _trajectory(self, SourceTrajectory, positions, sample_rate, step_duration):
+    def _trajectory(self, cls, positions, sample_rate, step_duration):
         positions = np.asarray(positions, dtype=float)
         if positions.ndim == 1:
             positions = positions[None, :]
-        sr = int(sample_rate)
-        step = float(step_duration)
+        sr, step = int(sample_rate), float(step_duration)
         variants = (
-            lambda: SourceTrajectory(positions=positions, sample_rate=sr, step_duration=step),
-            lambda: SourceTrajectory(positions, sr, step),
-            lambda: SourceTrajectory(positions=positions, sample_rate=sr,
-                                     step_duration=step, num_steps=len(positions)),
+            lambda: cls(positions=positions, sample_rate=sr, step_duration=step),
+            lambda: cls(positions, sr, step),
         )
         last = None
         for make in variants:
@@ -156,58 +140,56 @@ class _SimulatorEngine:
                 last = exc
         raise RuntimeError("SourceTrajectory: не подошла сигнатура: {}".format(last))
 
-    def _simulator(self, room, mic_positions):
+    def _simulator(self, room, mic_positions, create_params):
+        abs6 = [round(float(v), 6) for v in (room.get("abs6") or [])]
         key = (tuple(round(v, 2) for v in room["dims"]),
                round(float(room.get("reflect", 0.5)), 3),
-               tuple(round(c, 3) for c in np.asarray(mic_positions).ravel()))
+               tuple(abs6),
+               tuple(round(c, 3) for c in np.asarray(mic_positions).ravel()),
+               tuple(sorted((k, round(float(v), 6)) for k, v in create_params.items()
+                            if isinstance(v, (int, float)))))
         if key in self._cache:
             return self._cache[key]
         RoomConfig, MicrophoneArray, _ = self._core
-        alpha = absorption_from_reflect(float(room.get("reflect", 0.5)))
+        alpha = (sum(abs6) / len(abs6)) if abs6 else absorption_from_reflect(
+            float(room.get("reflect", 0.5)))
         config = self._room_config(RoomConfig, room["dims"], alpha)
         mics = self._mic_array(MicrophoneArray, mic_positions)
-        simulator = self._cls(config, mics)
+        params = dict(create_params)
+        if len(abs6) == 6:
+            params["abs6"] = abs6
+        simulator = self._spec["create"](config, mics, params)
         self._cache[key] = simulator
         return simulator
-
-    # ---------- контракт рендера ----------
 
     def ir(self, room, source_path, mic_positions, sample_rate, params):
         if not self.available():
             raise RuntimeError(self.reason)
         _, _, SourceTrajectory = self._core
-        simulator = self._simulator(room, mic_positions)
-        path = [list(p) for p in (source_path or [])] or \
-               [[d / 2.0 for d in room["dims"]]]
+        values = dict(params or {})
+        ir_duration = float(values.pop("rir_duration", 1.0))
+        order = int(values.pop("max_order", 10))
+        scene_duration = float(values.pop("scene_duration", 0.0) or 0.0)
+        values.pop("tail_density", None)
+        create_params, sim_params = split_params(self.params_schema(), values)
+        order = int(sim_params.pop("max_order", order))
+        sim_params.setdefault("rir_duration", ir_duration)
+        sim_params.setdefault("tmax", max(1.0, ir_duration * 2.0))
+        sim_params.setdefault("tdiff", 0.1)
 
-        kwargs = dict(params or {})
-        ir_duration = float(kwargs.pop("rir_duration", 1.0))
-        order = int(kwargs.pop("max_order", 10))
-        scene_duration = float(kwargs.pop("scene_duration", 0.0) or 0.0)
-        kwargs.pop("tail_density", None)
-        kwargs.setdefault("rir_duration", ir_duration)
-        kwargs.setdefault("tmax", max(1.0, ir_duration * 2.0))
-        kwargs.setdefault("tdiff", 0.1)
-
+        simulator = self._simulator(room, mic_positions, create_params)
+        path = [list(p) for p in (source_path or [])] or [[d / 2.0 for d in room["dims"]]]
         steps = len(path)
-        if steps > 1 and scene_duration > 0:
-            step_duration = scene_duration / float(steps - 1)
-        else:
-            step_duration = max(ir_duration, 0.1)
+        step_duration = (scene_duration / float(steps - 1)
+                         if steps > 1 and scene_duration > 0 else max(ir_duration, 0.1))
         trajectory = self._trajectory(SourceTrajectory, path, sample_rate, step_duration)
-
-        rirs = simulator.simulate(trajectory, max_order=order, **kwargs)
+        rirs = simulator.simulate(trajectory, max_order=order, **sim_params)
         if not rirs:
             raise RuntimeError("{}: simulate() вернул пустой список".format(self.id))
-        step = np.asarray(rirs[len(rirs) // 2], dtype=np.float32)
-        if step.ndim == 1:
-            step = step[None, :]
+        step = normalize_step(rirs[len(rirs) // 2])
         return _pad([step[m] for m in range(step.shape[0])])
 
 
 def make_engines():
-    return [
-        _SimulatorEngine("pyroom", "pyroomacoustics, метод изображений (CPU)"),
-        _SimulatorEngine("gpurir", "gpuRIR, гибрид ISM + диффузный хвост (GPU)"),
-        _SimulatorEngine("ism_custom", "ism_custom: предподсчёт + онлайн, по микрофонам"),
-    ]
+    found, errors = discovered()
+    return [_SimulatorEngine(ident, found.get(ident), errors) for ident in engine_ids()]

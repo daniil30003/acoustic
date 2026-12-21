@@ -43,8 +43,8 @@ def make_wav(path, seconds=2.0, rate=16000):
 
 
 class TestRegistry(unittest.TestCase):
-    def test_exactly_three_engines(self):
-        self.assertEqual({e.id for e in registry.engines()}, {"pyroom", "gpurir", "ism_custom"})
+    def test_exactly_four_engines(self):
+        self.assertEqual({e.id for e in registry.engines()}, {"pyroom", "gpurir", "ism_custom", "ism_custom_gpu"})
 
     def test_unavailable_has_reason(self):
         for engine in registry.engines():
