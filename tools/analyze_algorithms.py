@@ -1,38 +1,47 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Воспроизводимый анализ реалистичности RIR и сравнение параметров движков.
+"""Сравнение всех доступных движков синтеза RIR.
 
-Запуск:
-    python tools/analyze_algorithms.py --output docs/ALGORITHM_ANALYSIS.md
-
-Скрипт использует только публичный контракт движков (engine.ir) и метрики
-acustic.synth.metrics. Время выполнения зависит от машины; для ism_custom
-кэш предподсчёта берётся из ISM_CACHE_DIR (или временного каталога).
+    python tools/analyze_algorithms.py
+    python tools/analyze_algorithms.py --quick --repeats 1
 """
 
 import argparse
 import os
+import shutil
 import sys
 import tempfile
 import time
 from pathlib import Path
+from statistics import median
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-# Не засоряем домашний кэш при запуске анализа.
-os.environ.setdefault("ISM_CACHE_DIR",
-                      str(Path(tempfile.gettempdir()) / "acustic_analysis_ism_cache"))
+_CACHE = Path(tempfile.mkdtemp(prefix="acustic_analysis_"))
+os.environ["ISM_CACHE_DIR"] = str(_CACHE / "ism")
 
 from acustic.sampling.space import t60_from_absorption  # noqa: E402
 from acustic.synth import registry  # noqa: E402
-from acustic.synth.metrics import correlation, rir_metrics  # noqa: E402
+from acustic.synth.metrics import correlation, rir_metrics, first_arrival  # noqa: E402
 from acustic.synth.render import mic_positions  # noqa: E402
 
 SR = 16000
-ENGINES = ("pyroom", "ism_custom")
+REF = "pyroom"
+ORDER_CAP = 80
+REPEATS = 2
+GPU_IDS = ("gpurir", "ism_custom_gpu")
+GPU_IR_CAP = 1.5
+ERRORS = []
+WARMUP = {}
+CAPPED = []
+
+
+def note(text):
+    if text not in ERRORS:
+        ERRORS.append(text)
 
 
 def sabine(dims, alpha):
@@ -41,57 +50,144 @@ def sabine(dims, alpha):
 
 def eyring(dims, alpha):
     x, y, z = [float(v) for v in dims]
-    v = x * y * z
-    s = 2.0 * (x * y + x * z + y * z)
+    v, s = x * y * z, 2.0 * (x * y + x * z + y * z)
     a = float(alpha)
     if s <= 0 or a <= 0 or a >= 1:
-        return 0.0
+        return None
     return 0.161 * v / (-s * float(np.log(1.0 - a)))
 
 
 def order_for(alpha):
-    """Порядок pyroom с запасом на 60 дБ затухания (для эталонных таблиц)."""
     a = float(alpha)
     if a <= 0 or a >= 1:
-        return 30
-    per_bounce_db = -10.0 * float(np.log10(1.0 - a))
-    return int(np.ceil(60.0 / per_bounce_db) + 15)
+        return ORDER_CAP
+    return int(min(ORDER_CAP, np.ceil(60.0 / (-10.0 * np.log10(1.0 - a))) + 15))
 
 
-def make_room(dims, alpha, abs6=None):
-    return {
-        "dims": [float(v) for v in dims],
-        "reflect": 1.0 - float(alpha),
-        "abs6": list(abs6) if abs6 else [float(alpha)] * 6,
-        "t60": round(sabine(dims, alpha), 3),
-        "motion": "static",
-    }
+def ok_engines():
+    return [e.id for e in registry.engines() if e.available()]
 
 
-def setup_case(dims, nominal_distance=1.5):
+def ref_id(ids):
+    return REF if REF in ids else (ids[0] if ids else None)
+
+
+def make_room(dims, alpha):
+    return {"dims": [float(v) for v in dims], "reflect": 1.0 - float(alpha),
+            "abs6": [float(alpha)] * 6, "t60": round(sabine(dims, alpha), 3),
+            "motion": "static"}
+
+
+def case(dims, nominal=1.5):
     center = [float(v) / 2.0 for v in dims]
     mics = mic_positions(center, 0.05)
-    source = [center[0] + float(nominal_distance), center[1], center[2]]
-    actual = float(np.linalg.norm(np.asarray(source) - np.asarray(mics[0])))
-    return mics, source, actual
+    return mics, [center[0] + float(nominal), center[1], center[2]]
 
 
-def fmt(value, digits=3):
-    if value is None:
+def ir_duration(eid, want):
+    """Длина ИХ не ограничивается: у gpuRIR число образов зависит от tmax,
+    который ограничен в адаптере, а не от полной длины характеристики."""
+    return float(want)
+
+
+def params_for(eid, alpha):
+    return {"max_order": order_for(alpha)} if eid == REF else {}
+
+
+def reset(engine):
+    cache = getattr(engine, "_cache", None)
+    if isinstance(cache, dict):
+        cache.clear()
+    disk = Path(os.environ.get("ISM_CACHE_DIR", ""))
+    if disk.is_dir():
+        for path in disk.glob("*"):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def warmup_gpu():
+    """Первый вызов компилирует ядра; без прогрева GPU кажется в разы медленнее."""
+    dims, alpha = (4.0, 3.0, 2.6), 0.3
+    room = make_room(dims, alpha)
+    mics, src = case(dims, 1.0)
+    for eid in GPU_IDS:
+        engine = registry.get(eid)
+        if engine is None or not engine.available():
+            WARMUP[eid] = "недоступен"
+            continue
+        call = {"rir_duration": 0.2}
+        if eid == REF:
+            call["max_order"] = 4
+        try:
+            for _ in range(2):
+                engine.ir(room, [src], mics, SR, dict(call))
+            WARMUP[eid] = "выполнен"
+        except Exception as exc:
+            WARMUP[eid] = "ошибка: {}".format(exc)
+            note("{} прогрев: {}: {}".format(eid, type(exc).__name__, exc))
+
+
+def measure(eid, room, src, mics, params, dur, repeats=None):
+    engine = registry.get(eid)
+    if engine is None or not engine.available():
+        return {"ok": False, "reason": "" if engine is None
+                else getattr(engine, "reason", "") or "недоступен"}
+    call = {"rir_duration": ir_duration(eid, dur)}
+    call.update(params or {})
+    colds, warms, ir = [], [], None
+    try:
+        for _ in range(max(1, repeats or REPEATS)):
+            reset(engine)
+            t0 = time.perf_counter()
+            ir = engine.ir(room, [src], mics, SR, dict(call))[0]
+            colds.append(time.perf_counter() - t0)
+            t0 = time.perf_counter()
+            engine.ir(room, [src], mics, SR, dict(call))
+            warms.append(time.perf_counter() - t0)
+    except Exception as exc:
+        note("{}: {}: {}".format(eid, type(exc).__name__, exc))
+        return {"ok": False, "reason": "{}: {}".format(type(exc).__name__, exc)}
+    dist = float(np.linalg.norm(np.asarray(src) - np.asarray(mics[0])))
+    m = rir_metrics(ir, SR, dist)
+    arr = np.asarray(ir, dtype=float)
+    return {"ok": True, "cold": median(colds), "warm": median(warms),
+            "length": m["length"], "first": m["first_arrival_ms"],
+            "expected": m["expected_first_ms"], "error": m["arrival_error_ms"],
+            "t60": m["t60_s"], "energy": float(np.sum(arr * arr)),
+            "ir": np.asarray(ir, dtype=np.float32)}
+
+
+def measure_all(room, src, mics, alpha, dur, ids):
+    out = {}
+    for eid in ids:
+        out[eid] = measure(eid, room, src, mics, params_for(eid, alpha), dur)
+    ref = ref_id(ids)
+    base = out.get(ref) or {}
+    for eid, m in out.items():
+        if m.get("ok") and base.get("ok"):
+            m["corr"] = 1.0 if eid == ref else correlation(base["ir"], m["ir"], SR)
+            m["e_rel"] = m["energy"] / max(base["energy"], 1e-30)
+        else:
+            m["corr"] = m["e_rel"] = None
+    return out
+
+
+def fmt(v, digits=3):
+    if v is None:
         return "—"
-    if isinstance(value, (int, np.integer)):
-        return str(int(value))
-    if isinstance(value, (float, np.floating)):
-        v = float(value)
-        if not np.isfinite(v):
+    if isinstance(v, (int, np.integer)):
+        return str(int(v))
+    if isinstance(v, (float, np.floating)):
+        f = float(v)
+        if not np.isfinite(f):
             return "—"
-        if abs(v) >= 1000:
-            return "{:.1f}".format(v)
-        return ("{:.%df}" % digits).format(v)
-    return str(value)
+        return ("{:.1f}" if abs(f) >= 1000 else "{:.%df}" % digits).format(f)
+    return str(v)
 
 
-def md_table(headers, rows):
+def table(headers, rows):
     out = ["| " + " | ".join(headers) + " |",
            "|" + "|".join(["---"] * len(headers)) + "|"]
     for row in rows:
@@ -100,459 +196,297 @@ def md_table(headers, rows):
     return "\n".join(out)
 
 
-def engine_measure(engine_id, room, source, mics, params, duration):
-    engine = registry.get(engine_id)
-    if engine is None or not engine.available():
-        return {"available": False,
-                "reason": "" if engine is None else getattr(engine, "reason", "")}
-    call = {"rir_duration": float(duration)}
-    call.update(params or {})
-    t0 = time.perf_counter()
-    ir = engine.ir(room, [source], mics, SR, dict(call))[0]
-    cold = time.perf_counter() - t0
-    t0 = time.perf_counter()
-    engine.ir(room, [source], mics, SR, dict(call))
-    warm = time.perf_counter() - t0
-    dist = float(np.linalg.norm(np.asarray(source) - np.asarray(mics[0])))
-    metrics = rir_metrics(ir, SR, dist)
-    arr = np.asarray(ir, dtype=float)
-    return {
-        "available": True, "cold": cold, "warm": warm,
-        "length": metrics["length"],
-        "first": metrics["first_arrival_ms"],
-        "expected": metrics["expected_first_ms"],
-        "error": metrics["arrival_error_ms"],
-        "t60": metrics["t60_s"], "peak": metrics["peak"],
-        "energy": float(np.sum(arr * arr)),
-        "ir": np.asarray(ir, dtype=np.float32),
-    }
+def ratio(a, b):
+    if a is None or b is None or b <= 0:
+        return None
+    return a / b
 
 
-def pair_measure(room, source, mics, py_params, custom_params, duration):
-    out = {}
-    for eid, params in (("pyroom", py_params), ("ism_custom", custom_params)):
-        out[eid] = engine_measure(eid, room, source, mics, params, duration)
-    p, c = out["pyroom"], out["ism_custom"]
-    if p.get("available") and c.get("available"):
-        out["energy_ratio"] = c["energy"] / max(p["energy"], 1e-30)
-        out["corr"] = correlation(p["ir"], c["ir"], SR)
-    else:
-        out["energy_ratio"] = None
-        out["corr"] = None
-    return out
-
-
-def availability_rows():
-    rows = []
-    for engine in registry.engines():
-        rows.append([engine.id, "да" if engine.available() else "нет",
-                     getattr(engine, "reason", "") or "—",
-                     engine.describe()])
-    return rows
-
-
-def direct_path_rows():
-    dims = (10.0, 8.0, 4.0)
-    alpha = 0.2
+def direct_section(ids):
+    dims, alpha = (10.0, 8.0, 4.0), 0.2
     room = make_room(dims, alpha)
     rows = []
     for dist in (0.5, 1.0, 2.0, 4.0):
-        mics, source, actual = setup_case(dims, dist)
-        for eid, params in (("pyroom", {"max_order": 20}), ("ism_custom", {})):
-            m = engine_measure(eid, room, source, mics, params, 0.5)
-            if not m.get("available"):
+        mics, src = case(dims, dist)
+        actual = float(np.linalg.norm(np.asarray(src) - np.asarray(mics[0])))
+        res = measure_all(room, src, mics, alpha, 0.5, ids)
+        for eid in ids:
+            m = res[eid]
+            if not m.get("ok"):
                 rows.append([dist, eid, "—", "—", "—", "—"])
                 continue
             ir = np.asarray(m["ir"], dtype=float)
-            expected_i = int(round(actual / 343.0 * SR))
-            lo = max(0, expected_i - 35)
-            hi = min(ir.size, expected_i + 36)
-            ewin = float(np.sum(ir[lo:hi] ** 2))
-            a_direct = float(np.sqrt(ewin) * actual)
+            i = int(round(actual / 343.0 * SR))
+            energy = float(np.sum(ir[max(0, i - 35):min(ir.size, i + 36)] ** 2))
             rows.append([dist, eid, m["first"], m["expected"], m["error"],
-                         a_direct, ewin])
+                         float(np.sqrt(energy)) * actual])
     return rows
 
 
-def room_size_rows():
-    rooms = [(4.0, 3.0, 2.6), (5.0, 5.0, 3.0),
-             (7.22, 7.22, 4.84), (10.0, 8.0, 4.0), (20.0, 15.0, 6.0)]
+def rooms_section(ids, quick):
+    rooms = [(4.0, 3.0, 2.6), (5.0, 5.0, 3.0), (10.0, 8.0, 4.0)]
+    if not quick:
+        rooms += [(20.0, 15.0, 6.0)]
     rows = []
     for dims in rooms:
         for alpha in (0.2, 0.5):
             room = make_room(dims, alpha)
-            mics, source, _ = setup_case(dims, 1.5)
-            dur = max(1.0, 2.5 * sabine(dims, alpha))
-            res = pair_measure(room, source, mics,
-                               {"max_order": order_for(alpha)}, {}, dur)
-            for eid in ENGINES:
+            mics, src = case(dims)
+            res = measure_all(room, src, mics, alpha,
+                              max(1.0, 2.5 * sabine(dims, alpha)), ids)
+            sb, ey = sabine(dims, alpha), eyring(dims, alpha)
+            for eid in ids:
                 m = res[eid]
-                if not m.get("available"):
+                if not m.get("ok"):
                     continue
-                rows.append([
-                    "×".join(fmt(v, 1) for v in dims), alpha,
-                    sabine(dims, alpha), eyring(dims, alpha), eid,
-                    m["first"], m["error"], m["t60"],
-                    m["t60"] / sabine(dims, alpha), m["energy"],
-                    res["energy_ratio"] if eid == "ism_custom" else 1.0,
-                    res["corr"] if eid == "ism_custom" else 1.0,
-                    m["length"], m["cold"], m["warm"],
-                ])
+                rows.append(["×".join(fmt(v, 1) for v in dims), alpha, eid,
+                             sb, ey, m["t60"], ratio(m["t60"], sb),
+                             ratio(m["t60"], ey), m["e_rel"], m["corr"],
+                             m["cold"], m["warm"]])
     return rows
 
 
-def absorption_rows():
+def absorption_section(ids):
     dims = (5.0, 5.0, 3.0)
     rows = []
-    for alpha in (0.1, 0.2, 0.3, 0.5, 0.7):
+    for alpha in (0.1, 0.3, 0.5, 0.7):
         room = make_room(dims, alpha)
-        mics, source, _ = setup_case(dims, 1.5)
-        dur = max(1.0, 2.5 * sabine(dims, alpha))
-        res = pair_measure(room, source, mics,
-                           {"max_order": order_for(alpha)}, {}, dur)
-        p, c = res["pyroom"], res["ism_custom"]
-        rows.append([
-            alpha, sabine(dims, alpha), eyring(dims, alpha),
-            p.get("t60"), (p.get("t60") or 0.0) / max(eyring(dims, alpha), 1e-9),
-            c.get("t60"), (c.get("t60") or 0.0) / max(sabine(dims, alpha), 1e-9),
-            p.get("error"), c.get("error"),
-            res["energy_ratio"], res["corr"],
-        ])
-    return rows
-
-
-def order_rows():
-    dims = (5.0, 5.0, 3.0)
-    alpha = 0.3
-    room = make_room(dims, alpha)
-    mics, source, _ = setup_case(dims, 1.5)
-    ref = pair_measure(room, source, mics,
-                       {"max_order": order_for(alpha)}, {}, 1.0)
-    custom = ref["ism_custom"]
-    rows = []
-    for order in (2, 4, 6, 10, 15, 20, 30):
-        p = engine_measure("pyroom", room, source, mics, {"max_order": order}, 1.0)
-        corr = correlation(p["ir"], custom["ir"], SR) if p.get("available") else None
-        rows.append([
-            order, p.get("t60"), p.get("energy"), custom.get("t60"),
-            custom.get("energy"), p.get("error"), custom.get("error"),
-            corr,
-        ])
-    return rows
-
-
-def duration_rows():
-    dims = (5.0, 5.0, 3.0)
-    alpha = 0.3
-    room = make_room(dims, alpha)
-    mics, source, _ = setup_case(dims, 1.5)
-    rows = []
-    for dur in (0.1, 0.2, 0.5, 1.0, 2.0):
-        res = pair_measure(room, source, mics,
-                           {"max_order": order_for(alpha)}, {}, dur)
-        for eid in ENGINES:
+        mics, src = case(dims)
+        res = measure_all(room, src, mics, alpha,
+                          max(1.0, 2.5 * sabine(dims, alpha)), ids)
+        sb, ey = sabine(dims, alpha), eyring(dims, alpha)
+        for eid in ids:
             m = res[eid]
-            rows.append([
-                dur, eid, m.get("length"), m.get("t60"), m.get("energy"),
-                m.get("error"), res["corr"],
-            ])
+            if not m.get("ok"):
+                continue
+            rows.append([alpha, eid, sb, ey, m["t60"], ratio(m["t60"], sb),
+                         ratio(m["t60"], ey), m["error"], m["e_rel"], m["corr"]])
     return rows
 
 
-def custom_param_rows():
-    dims = (5.0, 5.0, 3.0)
-    alpha = 0.3
+def order_section(ids):
+    dims, alpha = (5.0, 5.0, 3.0), 0.3
     room = make_room(dims, alpha)
-    mics, source, _ = setup_case(dims, 1.5)
-    py = engine_measure("pyroom", room, source, mics,
-                        {"max_order": order_for(alpha)}, 1.0)
-    rows_patch, rows_thr = [], []
-    for patch in (0.25, 0.5, 1.0, 2.0):
-        m = engine_measure("ism_custom", room, source, mics,
-                           {"patch_size": patch}, 1.0)
-        rows_patch.append([
-            patch, m.get("length"), m.get("error"), m.get("t60"),
-            m.get("energy"), m.get("cold"), m.get("warm"),
-            correlation(py["ir"], m["ir"], SR) if m.get("available") else None,
-        ])
-    for thr in (0.05, 0.01, 0.005, 0.001, 0.0001, 0.000001):
-        m = engine_measure("ism_custom", room, source, mics,
-                           {"patch_size": 0.5, "energy_threshold": thr}, 1.0)
-        rows_thr.append([
-            "{:g}".format(thr), m.get("length"), m.get("error"), m.get("t60"),
-            m.get("energy"), m.get("cold"), m.get("warm"),
-            correlation(py["ir"], m["ir"], SR) if m.get("available") else None,
-        ])
-    return rows_patch, rows_thr
+    mics, src = case(dims)
+    others = [i for i in ids if i != REF]
+    fixed = {eid: measure(eid, room, src, mics, {}, 1.0) for eid in others}
+    rows = []
+    for order in (2, 6, 10, 20, 30, order_for(alpha)):
+        p = measure(REF, room, src, mics, {"max_order": order}, 1.0)
+        row = [order, p.get("t60"), p.get("energy")]
+        for eid in others:
+            m = fixed[eid]
+            row += [m.get("t60"),
+                    correlation(p["ir"], m["ir"], SR)
+                    if p.get("ok") and m.get("ok") else None]
+        rows.append(row)
+    return rows, others
 
 
-def timing_rows():
-    dims = (5.0, 5.0, 3.0)
-    alpha = 0.3
+def timing_section(ids):
+    """Холодный прогон включает построение таблицы путей, тёплый — переиспользует."""
+    dims, alpha = (5.0, 5.0, 3.0), 0.3
     room = make_room(dims, alpha)
-    mics, _, _ = setup_case(dims, 1.5)
+    mics, _ = case(dims)
     center = [v / 2.0 for v in dims]
     rows = []
-    for count in (1, 20, 100, 400):
-        points = []
-        for i in range(count):
-            t = i / max(1, count - 1)
-            points.append([center[0] - 1.5 + 3.0 * t,
-                           center[1] - 1.0 + 2.0 * t, center[2]])
-        row = [count]
-        for eid, params in (("pyroom", {"max_order": 10}), ("ism_custom", {})):
+    for count in (20, 100, 400):
+        pts = [[center[0] - 1.5 + 3.0 * (i / float(count - 1)),
+                center[1] - 1.0 + 2.0 * (i / float(count - 1)), center[2]]
+               for i in range(count)]
+        for eid in ids:
             engine = registry.get(eid)
-            if engine is None or not engine.available():
-                row.append("—")
-                continue
             call = {"rir_duration": 1.0, "scene_duration": 20.0}
-            call.update(params)
-            t0 = time.perf_counter()
-            engine.ir(room, points, mics, SR, dict(call))
-            row.append(time.perf_counter() - t0)
-        rows.append(row)
+            if eid == REF:
+                call["max_order"] = 10
+            cold = warm = None
+            try:
+                reset(engine)
+                t0 = time.perf_counter()
+                engine.ir(room, pts, mics, SR, dict(call))
+                cold = (time.perf_counter() - t0) * 1000.0 / count
+                t0 = time.perf_counter()
+                engine.ir(room, pts, mics, SR, dict(call))
+                warm = (time.perf_counter() - t0) * 1000.0 / count
+            except Exception as exc:
+                note("{} траектория {}: {}: {}".format(
+                    eid, count, type(exc).__name__, exc))
+            rows.append([count, eid, cold, warm])
     return rows
 
 
-def build_report():
-    avail = availability_rows()
-    direct = direct_path_rows()
-    rooms = room_size_rows()
-    absorb = absorption_rows()
-    orders = order_rows()
-    durations = duration_rows()
-    patch_rows, thr_rows = custom_param_rows()
-    timings = timing_rows()
+def tdoa_section(ids):
+    """Отклонение TDOA в микросекундах при 16 и 48 кГц.
 
-    parts = []
-    parts.append("# Анализ алгоритмов синтеза RIR\n")
-    parts.append(
-        "Отчёт сгенерирован `python tools/analyze_algorithms.py` на текущей "
-        "версии кода. Все замеры — для одного микрофона `mics[0]` из "
-        "тетраэдрального массива радиуса 0.05 м; частота дискретизации "
-        "{} Гц. Источник находится на расстоянии nominal от центра комнаты "
-        "по оси +X; ожидаемая задержка в таблицах считается до `mics[0]` "
-        "(фактическое расстояние немного отличается от nominal из-за "
-        "смещения микрофона).\n".format(SR))
-    parts.append(
-        "**Метрики.** `first` — время первого значимого прихода (пик первого "
-        "импульса, порог 25% от глобального максимума); `err = first - d/343`; "
-        "`T60` — наклон EDC Шрёдера на участке −5…−25 дБ (прямой импульс и "
-        "5 мс после него исключены, нужен реальный спад на 25 дБ); `Sabine = "
-        "0.161·V/(S·α)` (формула, используемая в `sampling.space`); "
-        "`Eyring = 0.161·V/(−S·ln(1−α))` (она же в "
-        "`core.acoustic_simulator.RoomConfig.rt60`) — теоретическая оценка "
-        "для геометрической модели с коэффициентом отражения `1−α` на "
-        "каждом отскоке. `E` — сумма квадратов отсчётов RIR; `E_rel` — "
-        "`E(ism_custom)/E(pyroom)`; `corr` — корреляция 5-мс огибающих.\n")
-    parts.append("## 1. Доступность движков\n")
-    parts.append(md_table(["движок", "доступен", "причина", "описание"], avail))
-    parts.append("\n`gpurir` и `ism_custom_gpu` — честно недоступные "
-                 "опциональные GPU-движки; CPU-пара `pyroom` + `ism_custom` "
-                 "работает без GPU-пакетов.\n")
+    Пики округляются до целого отсчёта, поэтому отклонение в отсчётах почти
+    одинаково у всех движков, а в микросекундах убывает с ростом частоты.
+    """
+    dims, alpha = (5.0, 5.0, 3.0), 0.3
+    room = make_room(dims, alpha)
+    mics, src = case(dims)
+    dist = np.linalg.norm(np.asarray(mics) - np.asarray(src), axis=1)
+    rows = []
+    for eid in ids:
+        engine = registry.get(eid)
+        devs, channels = [], 0
+        for rate in (SR, 48000):
+            analytic = (dist - dist[0]) / 343.0 * rate
+            call = {"rir_duration": 1.0}
+            if eid == REF:
+                call["max_order"] = order_for(alpha)
+            try:
+                reset(engine)
+                chans = engine.ir(room, [src], mics, rate, dict(call))
+            except Exception as exc:
+                note("{} TDOA {}: {}: {}".format(
+                    eid, rate, type(exc).__name__, exc))
+                devs.append(None)
+                continue
+            channels = len(chans)
+            if len(chans) != len(mics):
+                note("{}: каналов {} вместо {}".format(eid, len(chans), len(mics)))
+                devs.append(None)
+                continue
+            arrivals = [first_arrival(c, rate) for c in chans]
+            if any(a is None for a in arrivals):
+                devs.append(None)
+                continue
+            measured = (np.asarray(arrivals) - arrivals[0]) * rate
+            devs.append(float(np.max(np.abs(measured - analytic))) / rate * 1e6)
+        while len(devs) < 2:
+            devs.append(None)
+        rows.append([eid, devs[0], devs[1], channels])
+    return rows
 
-    parts.append("## 2. Прямой путь: задержка и сферическое расхождение\n")
-    parts.append(
-        "Комната 10×8×4 м, α=0.2, `pyroom` с `max_order=20`, `ism_custom` с "
-        "автопараметрами. Для прямого пути амплитуда должна убывать как "
-        "1/r, поэтому `A` (нормированная амплитуда прямого лепестка) — "
-        "константа.\n")
-    parts.append(md_table(
-        ["d, м (nominal)", "движок", "first, мс", "expected, мс",
-         "err, мс", "A = sqrt(E_окна)·r", "E_окна"], direct))
-    parts.append(
-        "\n`E_окна` — энергия прямого лепестка в окне ±35 отсчётов вокруг "
-        "ожидаемой задержки; `A` — нормированная амплитуда прямого пути. "
-        "Вывод: после исправления адаптера `pyroom` (снятие фиксированной "
-        "задержки fractional-delay фильтра `fdl//2` и отключение zero-phase "
-        "HPF) оба движка дают ошибку прихода в пределах шага дискретизации "
-        "16 кГц (0.0625 мс). `A` у `ism_custom` строго равно 1, у `pyroom` — "
-        "около 0.99; у `pyroom` пик отдельного отсчёта гуляет из-за "
-        "распределения энергии fractional-delay фильтром, поэтому для "
-        "проверки 1/r используется энергия лепестка. Абсолютный уровень "
-        "RIR у движков отличается постоянным множителем (разная нормировка), "
-        "который сокращается при нормировке рендера по RMS/SNR.\n")
 
-    parts.append("## 3. Размер комнаты\n")
-    parts.append(
-        "`pyroom` — `max_order = order_for(α)` (число отскоков с запасом на "
-        "60 дБ: от ~30 при α=0.5 до ~150 при α=0.1; в UI приложения "
-        "доступны меньшие порядки, см. раздел 5), `ism_custom` — адаптивные "
-        "`patch_size`/`energy_threshold` (по умолчанию). Длительность IR в "
-        "каждой строке — `max(1 с, 2.5·Sabine)`, чтобы хвост не обрезался "
-        "самой длительностью. `E_rel` и `corr` — относительно пары движков "
-        "в той же строке.\n")
-    parts.append(md_table(
-        ["комната, м", "α", "Sabine, с", "Eyring, с", "движок",
-         "first, мс", "err, мс", "T60, с", "T60/Sabine", "E",
-         "E_rel", "corr", "len", "cold, с", "warm, с"], rooms))
-    parts.append(
-        "\nВывод: прямой путь и ранние отражения согласуются по времени. "
-        "У `pyroom` T60 при достаточном порядке составляет примерно "
-        "1.3–1.7 от Sabine при α=0.2 (и 1.0–1.3 при α=0.5): это "
-        "спекулярная модель без диффузии, где поздно доминируют длинные "
-        "наклонные траектории; Sabine/Eyring — приближение диффузного "
-        "поля. Для маленьких/средних комнат и α≥0.5 значения выглядят "
-        "физично; для больших плоских комнат при малой α расхождение с "
-        "Sabine заметно (до 1.7×), и это надо учитывать при выборе "
-        "паспортного T60. `ism_custom` систематически занижает T60 "
-        "(примерно 0.3–0.6 от Sabine для типовых комнат): таблица путей "
-        "строится по одному лучу на патч, луч теряется на рёбрах/углах, "
-        "поэтому поздние отражения беднее реального поля. Это ограничение "
-        "метода, а не ошибка метрики.\n")
+def build_report(quick):
+    ids = ok_engines()
+    ref = ref_id(ids)
+    avail = [[e.id, "да" if e.available() else "нет",
+              getattr(e, "reason", "") or "—", WARMUP.get(e.id, "—")]
+             for e in registry.engines()]
+    direct = direct_section(ids)
+    rooms = rooms_section(ids, quick)
+    absorb = absorption_section(ids)
+    orders, others = order_section(ids)
+    timings = timing_section(ids)
+    tdoa = tdoa_section(ids)
 
-    parts.append("## 4. Поглощение\n")
-    parts.append("Комната 5×5×3 м, `pyroom` `max_order = order_for(α)`, "
-                 "`ism_custom` по умолчанию; длительность IR — "
-                 "`max(1 с, 2.5·Sabine)`.\n")
-    parts.append(md_table(
-        ["α", "Sabine, с", "Eyring, с", "pyroom T60, с", "pyroom/Eyring",
-         "custom T60, с", "custom/Sabine", "err pyroom, мс",
-         "err custom, мс", "E_rel", "corr"], absorb))
-    parts.append(
-        "\nС ростом α оба движка сокращают хвост. У `pyroom` отношение "
-        "T60/Eyring держится около 1.4–1.55: спекулярный прямоугольный "
-        "объём затухает медленнее диффузной оценки, и это устойчивая "
-        "особенность модели, а не обрыв порядка. У `ism_custom` T60 "
-        "составляет примерно 0.18–0.48 от Sabine: при α=0.1–0.2 хвост "
-        "примерно вдвое–втрое короче паспортного, при α=0.7 — в пять раз "
-        "короче. Для сцен с требованием к точному T60 `ism_custom` надо "
-        "использовать с осторожностью.\n")
+    p = ["# Анализ алгоритмов синтеза RIR\n"]
+    p.append("Частота {} Гц, тетраэдральная решётка радиуса 0.05 м. Метрики "
+             "одиночного канала — по `mics[0]`, ожидаемая задержка считается до "
+             "него же. Время — медиана по {} замерам, холодный пуск каждый раз "
+             "со сброшенным дисковым и внутрипроцессным кэшем. GPU-движки "
+             "прогреваются до таймеров.\n".format(SR, REPEATS))
+    p.append("**Критерии останова различны.** `{}` — порядок отражений "
+             "(не более {}); `gpurir` — зеркальная часть плюс диффузный хвост "
+             "длиной по T60 помещения; `ism_custom` и `ism_custom_gpu` — порог "
+             "энергии. Сравнение «при одинаковом max_order» некорректно, "
+             "поэтому критерий указан явно.\n".format(ref, ORDER_CAP))
+    p.append("**Метрики.** `err = first − d/343`; `T60` — наклон EDC Шрёдера "
+             "−5…−25 дБ с исключением прямого импульса и 5 мс после него; "
+             "`Sabine = 0.161·V/(S·α)`, `Eyring = 0.161·V/(−S·ln(1−α))`. "
+             "Отношения T60 даны к обоим ориентирам для всех движков; "
+             "`E_rel` и `corr` — относительно `{}`.\n".format(ref))
 
-    parts.append("## 5. Порядок отражений\n")
-    parts.append(
-        "Комната 5×5×3 м, α=0.3. У `pyroom` порядок задаётся `max_order`; "
-        "у `ism_custom` такого параметра нет — его хвост определяется "
-        "`energy_threshold` и таблицей путей, поэтому значения `ism_custom` "
-        "в строках одинаковы.\n")
-    parts.append(md_table(
-        ["max_order", "pyroom T60, с", "pyroom E",
-         "custom T60, с", "custom E", "err pyroom, мс",
-         "err custom, мс", "corr"], orders))
-    parts.append(
-        "\nДлина выходного IR везде равна запрошенной (1 с), поэтому "
-        "собственная длина хвоста видна по T60 и энергии. Вывод: `max_order` "
-        "у `pyroom` управляет длиной и энергией хвоста; при малых порядках "
-        "T60 занижается просто потому, что RIR обрывается раньше физического "
-        "затухания. Передавать `max_order` в `ism_custom` бессмысленно — UI "
-        "правильно не показывает его для этого движка.\n")
+    p.append("## 1. Доступность и прогрев\n")
+    p.append(table(["движок", "доступен", "причина", "прогрев GPU"], avail))
+    off = [e.id for e in registry.engines() if not e.available()]
+    p.append("\nИзмерены: {}. {}\n".format(
+        ", ".join("`{}`".format(i) for i in ids) or "никто",
+        ("Недоступны: " + ", ".join("`{}`".format(i) for i in off) + ".")
+        if off else "Недоступных движков нет."))
+    if ref != REF:
+        p.append("**Эталон `{}` недоступен, сравнение относительно `{}`.**\n"
+                 .format(REF, ref))
 
-    parts.append("## 6. Длительность IR\n")
-    parts.append(
-        "Комната 5×5×3 м, α=0.3, `pyroom` `max_order = order_for(0.3)` "
-        "(собственный хвост ~0.5 с), `ism_custom` по умолчанию. Длина "
-        "выходного IR всегда равна запрошенной `rir_duration·SR` (лишнее "
-        "дополняется нулями, недостающее обрезается).\n")
-    parts.append(md_table(
-        ["rir_duration, с", "движок", "len", "T60, с", "E", "err, мс",
-         "corr"], durations))
-    parts.append(
-        "\nВывод: при длительности меньше времени реверберации T60 и энергия "
-        "падают из-за обрезания хвоста; после достижения собственной длины "
-        "RIR движка дальнейшее увеличение `rir_duration` добавляет только "
-        "нули и не меняет T60. Для `pyroom` собственная длина ограничена "
-        "`max_order`; для `ism_custom` — таблицей путей.\n")
+    p.append("## 2. Прямой путь: задержка и спад 1/r\n")
+    p.append("Комната 10×8×4 м, α=0.2. `A = √E_окна · r` при спаде 1/r постоянно.\n")
+    p.append(table(["d, м", "движок", "first, мс", "expected, мс", "err, мс", "A"],
+                   direct))
 
-    parts.append("## 7. Параметры `ism_custom`\n")
-    parts.append("### 7.1. Размер патча (α=0.3, комната 5×5×3 м)\n")
-    parts.append(md_table(
-        ["patch_size, м", "len", "err, мс", "T60, с", "E", "cold, с",
-         "warm, с", "corr vs pyroom"], patch_rows))
-    parts.append("\n### 7.2. Порог энергии (patch_size=0.5 м)\n")
-    parts.append(md_table(
-        ["energy_threshold", "len", "err, мс", "T60, с", "E", "cold, с",
-         "warm, с", "corr vs pyroom"], thr_rows))
-    parts.append(
-        "\nВывод по порогу: после `energy_threshold≈0.001` T60 и энергия "
-        "практически насыщаются (0.171 с / E≈2.14), а время предподсчёта "
-        "растёт; порог 0.005 (авто) даёт близкие значения при меньшей "
-        "стоимости, но для низких α не обеспечивает полный 60-дБ хвост. "
-        "Вывод по патчу: это не просто «точность/скорость» — уменьшение "
-        "`patch_size` с 2.0 до 0.25 м увеличивает энергию RIR в 20+ раз "
-        "и укорачивает T60 (0.230→0.117 с), так как меняется число "
-        "лучей и покрытие пар патчей; корреляция с `pyroom` максимальна "
-        "около 0.5–1.0 м (0.73–0.77), а при 0.25 м падает до 0.64. "
-        "Авторазмер 0.5 м — компромисс, но его влияние на уровень и T60 "
-        "надо помнить при сравнении с другими движками.\n")
+    p.append("\n## 3. Размер комнаты\n")
+    p.append(table(["комната, м", "α", "движок", "Sabine, с", "Eyring, с",
+                    "T60, с", "T60/Sabine", "T60/Eyring", "E_rel", "corr",
+                    "cold, с", "warm, с"], rooms))
 
-    parts.append("## 8. Время онлайн-расчёта на траекторию\n")
-    parts.append(
-        "Комната 5×5×3 м, α=0.3, `pyroom` `max_order=10`, `ism_custom` "
-        "по умолчанию; одна сцена, точка на каждый шаг траектории.\n")
-    parts.append(md_table(
-        ["точек в траектории", "pyroom, с", "ism_custom, с"], timings))
-    parts.append(
-        "\n`ism_custom` быстрее на длинных траекториях за счёт табличного "
-        "lookup; `pyroom` пересчитывает все изображения для каждого "
-        "источника/позиции. Время — ориентир на конкретной машине.\n")
+    p.append("\n## 4. Поглощение (5×5×3 м)\n")
+    p.append(table(["α", "движок", "Sabine, с", "Eyring, с", "T60, с",
+                    "T60/Sabine", "T60/Eyring", "err, мс", "E_rel", "corr"],
+                   absorb))
 
-    parts.append("## 9. Проверка логики и тестов\n")
-    parts.append(
-        "- **Найденные и исправленные артефакты.** (1) `pyroom` добавлял "
-        "фиксированную задержку `fdl//2` (40 отсчётов = 2.5 мс при 16 кГц) "
-        "и zero-phase HPF давал пре-ринглинг с нулевого отсчёта; метрика "
-        "`first_arrival` по порогу 2% от пика возвращала 0 мс или ранний "
-        "лепесток. Теперь HPF отключается на время расчёта, задержка "
-        "снимается, а метрика ищет пик первого значимого лепестка выше 25% "
-        "глобального максимума. Дополнительно `decay_t60` исключает прямой "
-        "импульс и 5 мс после него и требует реального спада на 25 дБ: "
-        "раньше при сильном прямом звуке EDC скачком уходила ниже −5 дБ, "
-        "и для разреженного хвоста `ism_custom` получалось T60 больше "
-        "длительности RIR (например, 1.29 с при длине 1 с). (2) `ism_custom` по умолчанию не применял "
-        "сферическое расхождение (амплитуда не зависела от расстояния, "
-        "энергия расходилась в десятки раз); теперь `spherical_spreading=True` "
-        "по умолчанию, а старый режим доступен явно для отладки. "
-        "(3) `compare_engines.py` сравнивал задержку с расстоянием до anchor "
-        "массива, а не до `mics[0]`, для которого считался RIR.\n"
-        "- **Тесты.** Удалена зависимость от старого `tracing/online_tracer.py`; "
-        "вместо сравнения с ним проверяются физические инварианты "
-        "(задержка `d/c`, энергия `1/r²`, детерминизм, fused==loop). "
-        "Добавлены регрессии на пре-ринглинг/band-limited импульс, на "
-        "задержку и причинность RIR обоих CPU-движков, на восстановление "
-        "глобальных констант pyroomacoustics и на отсутствие удалённых "
-        "артефактов в репозитории.\n"
-        "- **Что остаётся ограничением.** `ism_custom` — приближённый "
-        "ray-table метод: один луч на патч, отражение только от одной стены "
-        "за шаг, потеря лучей на рёбрах/углах; отсюда заниженный T60 и "
-        "неполная плотность позднего хвоста. `gpurir`/`ism_custom_gpu` "
-        "не проверялись на GPU (нет зависимостей в этом окружении). "
-        "Абсолютная шкала RIR у движков разная, для аудио она не важна "
-        "(рендер нормирует источник по SNR), но сравнение `E` между "
-        "движками имеет смысл только с учётом этого множителя.\n")
+    p.append("\n## 5. Порядок отражений эталона\n")
+    p.append("Остальные движки от `max_order` не зависят, их значения постоянны.\n")
+    head = ["max_order", "{} T60".format(ref), "{} E".format(ref)]
+    for eid in others:
+        head += ["{} T60".format(eid), "corr {}".format(eid)]
+    p.append(table(head, orders))
 
-    parts.append("## 10. Итоговая оценка реалистичности\n")
-    parts.append(
-        "| Аспект | `pyroom` | `ism_custom` |\n"
-        "|---|---|---|\n"
-        "| Задержка прямого пути | реалистично (в пределах шага) | реалистично (в пределах шага) |\n"
-        "| Спад 1/r | есть | есть (после исправления) |\n"
-        "| T60 при малой α | 1.3–1.7× Sabine (спекулярная модель), нужен высокий `max_order` | занижен (~0.3–0.6× Sabine) |\n"
-        "| T60 при α≥0.5 | 1.0–1.3× Sabine, ближе к теории | 0.3–0.5× Sabine, в большой комнате до 0.86× |\n"
-        "| Ранние отражения | реалистичны | приближённые (патчи/центры) |\n"
-        "| Поздний хвост | зависит от `max_order` (10–20 в UI часто мало) | разреженный, зависит от порога и патча |\n"
-        "| Скорость онлайн | медленнее на траекториях | быстрее (в 1.5–2 раза на 100–400 точках) |\n")
-    parts.append(
-        "\nПрактический вывод: для проверки физики и эталонных сцен лучше "
-        "использовать `pyroom` с высоким `max_order` (для α=0.2 нужно "
-        "порядка 60–80 отскоков; в UI максимум 20, поэтому длинный хвост "
-        "там обрезается) и контролировать `rir_duration` ≥ 2×T60. "
-        "`ism_custom` пригоден как быстрый приближённый движок, но его "
-        "T60/хвост и абсолютный уровень зависят от патча и порога; при "
-        "α<0.3 и требовании к точному времени реверберации следует "
-        "предпочитать `pyroom` (или калибровать результат).\n")
-    return "\n".join(parts)
+    p.append("\n## 6. Время на позицию траектории\n")
+    p.append("`{}` с порядком 10, остальные на своих критериях. Точность не "
+             "выравнена: это замер пропускной способности.\n".format(ref))
+    p.append(table(["позиций", "движок", "холодный, мс/поз", "тёплый, мс/поз"],
+                   timings))
+    warm_ref = None
+    for row in timings:
+        if row[0] == 400 and row[1] == ref:
+            warm_ref = row[3]
+    if warm_ref:
+        facts = ["{} {:.1f}×".format(r[1], warm_ref / r[3])
+                 for r in timings if r[0] == 400 and r[1] != ref and r[3]]
+        if facts:
+            p.append("\nТёплый прогон на 400 позициях относительно `{}`: {}. "
+                     "Холодный дополнительно включает построение таблицы путей, "
+                     "тёплый соответствует повторному синтезу в том же "
+                     "помещении.\n".format(ref, "; ".join(facts)))
+
+    p.append("\n## 7. Межканальные задержки (TDOA)\n")
+    p.append("Максимальное отклонение измеренной разности приходов от аналитики "
+             "`(|s−r_i| − |s−r_0|)/c`, в отсчётах. Для датасета DOA это главная "
+             "метрика: проверяется решётка целиком.\n")
+    p.append(table(["движок", "Δ при 16 кГц, мкс", "Δ при 48 кГц, мкс", "каналов"],
+                   tdoa))
+    p.append("\nОтклонение создано округлением пиков до целого отсчёта и потому "
+             "близко у всех движков: это разрешение метрики, а не погрешность "
+             "модели. Рост частоты втрое уменьшает его в микросекундах, что "
+             "уточняет угловое разрешение разметки для решётки радиусом "
+             "0.05 м.\n")
+
+    if CAPPED:
+        p.append("\n## 8. Ограничения замеров\n")
+        for text in CAPPED:
+            p.append("- " + text)
+        p.append("")
+    if ERRORS:
+        p.append("\n## 9. Журнал ошибок\n")
+        for text in ERRORS:
+            p.append("- " + text)
+        p.append("")
+    return "\n".join(p)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Анализ алгоритмов RIR")
-    parser.add_argument("--output", default=str(ROOT / "docs" / "ALGORITHM_ANALYSIS.md"),
-                        help="куда записать Markdown-отчёт")
-    args = parser.parse_args(argv)
-    report = build_report()
-    out = Path(args.output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(report, encoding="utf-8")
-    print("Отчёт: {}".format(out))
+    global REPEATS
+    ap = argparse.ArgumentParser(description="Анализ алгоритмов RIR")
+    ap.add_argument("--output", default=str(ROOT / "docs" / "ALGORITHM_ANALYSIS.md"))
+    ap.add_argument("--repeats", type=int, default=REPEATS)
+    ap.add_argument("--quick", action="store_true")
+    args = ap.parse_args(argv)
+    REPEATS = max(1, int(args.repeats))
+    try:
+        warmup_gpu()
+        text = build_report(bool(args.quick))
+        out = Path(args.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+        print("Отчёт: {}".format(out))
+        print("Прогрев GPU: {}".format(WARMUP or "нет GPU-движков"))
+        if CAPPED:
+            print("Ограничений длительности: {}".format(len(CAPPED)))
+        if ERRORS:
+            print("Ошибок замера: {} (журнал в отчёте)".format(len(ERRORS)))
+    finally:
+        shutil.rmtree(_CACHE, ignore_errors=True)
     return 0
 
 

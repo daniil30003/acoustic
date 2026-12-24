@@ -156,6 +156,8 @@ class SamplingSpec:
     height_max: float = 0.8
     motion_speed: float = 0.6
     motion_step: float = 0.05
+    mic_placement: str = "random"
+    mic_anchor: list = field(default_factory=list)
 
 
 @dataclass

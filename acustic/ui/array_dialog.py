@@ -138,9 +138,9 @@ class ArrayDialog(QtWidgets.QDialog):
         self.btn_del.setEnabled(owned)
         for spin, value in zip(self.dir_edits, direction):
             spin.setValue(float(value))
-            spin.setEnabled(owned)
+            spin.setEnabled(True)
         self.anchor_check.setChecked(not anchor)
-        self.anchor_check.setEnabled(owned)
+        self.anchor_check.setEnabled(True)
         for spin, value in zip(self.anchor_edits, anchor or [0.0, 0.0, 0.0]):
             spin.setValue(float(value))
         self.table.setRowCount(len(positions))
@@ -157,7 +157,7 @@ class ArrayDialog(QtWidgets.QDialog):
 
     def _on_anchor(self, centered):
         for spin in self.anchor_edits:
-            spin.setEnabled(not centered and self.name_edit.isEnabled())
+            spin.setEnabled(not centered)
         self._save()
 
     def _positions(self):
@@ -193,13 +193,34 @@ class ArrayDialog(QtWidgets.QDialog):
         self.hint.setText("Микрофонов: {}. Первый: {:.3f}, {:.3f}, {:.3f} м".format(
             len(world), *world[0]))
 
+    def _adopt(self):
+        """Пресет становится рабочей копией при первой правке размещения."""
+        spec, owned = self._current()
+        if owned:
+            return spec
+        item = MicArraySpec(new_id("arr"), spec["name"] + " (настроенный)",
+                            [list(p) for p in spec["positions"]],
+                            list(FORWARD), [])
+        self.controller.project.mic_arrays.append(item)
+        self.result_id = item.id
+        self._loading = True
+        self.combo.clear()
+        for p in presets():
+            self.combo.addItem(p["name"] + "  (готовый)", p["id"])
+        for m in self.controller.project.mic_arrays:
+            self.combo.addItem(m.name, m.id)
+        self.combo.setCurrentIndex(max(0, self.combo.findData(item.id)))
+        self._loading = False
+        self.name_edit.setEnabled(True)
+        return item
+
     def _save(self, *_):
         if self._loading:
             return
         spec, owned = self._current()
         if not owned:
-            self._preview()
-            return
+            spec = self._adopt()
+            owned = True
         try:
             positions = self._positions()
         except ValueError as exc:
@@ -214,6 +235,13 @@ class ArrayDialog(QtWidgets.QDialog):
         spec.direction = [s.value() for s in self.dir_edits]
         spec.anchor = ([] if self.anchor_check.isChecked()
                        else [s.value() for s in self.anchor_edits])
+        sp = self.controller.project.sampling
+        if spec.anchor:
+            sp.mic_placement = "manual"
+            sp.mic_anchor = [float(v) for v in spec.anchor]
+        else:
+            sp.mic_placement = "random"
+            sp.mic_anchor = []
         self.controller.touch(clear_plan=False)
         self._preview()
 

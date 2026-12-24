@@ -68,14 +68,19 @@ def _lerp(a, b, t):
 
 
 def split_shares(project):
+    """Каскад: обучение и проверка задаются, экзамен — остаток.
+
+    Нормализации суммы нет: она молча двигала соседние доли, из-за чего
+    правка проверки «съедала» обучение. Теперь проверка забирает только экзамен.
+    """
     sp = project.sampling
-    values = {"train": max(0.0, float(sp.split_train)),
-              "val": max(0.0, float(sp.split_val)),
-              "test": max(0.0, float(getattr(sp, "split_test", 0.0)))}
-    total = sum(values.values())
-    if total <= 0:
+    train = min(1.0, max(0.0, float(sp.split_train)))
+    val = min(1.0, max(0.0, float(sp.split_val)))
+    stored_test = max(0.0, float(getattr(sp, "split_test", 0.0)))
+    if train <= 0.0 and val <= 0.0 and stored_test <= 0.0:
         return {"train": 0.7, "val": 0.15, "test": 0.15}
-    return {key: value / total for key, value in values.items()}
+    val = min(val, max(0.0, 1.0 - train))
+    return {"train": train, "val": val, "test": max(0.0, 1.0 - train - val)}
 
 
 def split_counts(n, shares):
@@ -277,8 +282,21 @@ def _source_point(center, azimuth_deg, distance, height, dims):
             center[2] + dz], radius, dz
 
 
-def _mic_anchor(rng, dims):
-    """Случайная точка микрофонного массива внутри комнаты (не в центре по умолчанию)."""
+def _mic_anchor(rng, dims, placement="random", anchor=None):
+    """Точка размещения массива: случайная, центр комнаты или заданная вручную.
+
+    Ручная точка прижимается к границам комнаты, чтобы массив не вышел за стены.
+    """
+    placement = str(placement or "random").strip().lower()
+    if placement == "center":
+        return [round(dims[0] / 2.0, 3), round(dims[1] / 2.0, 3), round(dims[2] / 2.0, 3)]
+    if placement == "manual" and anchor:
+        a = [float(v) for v in list(anchor)[:3]]
+        while len(a) < 3:
+            a.append(dims[len(a)] / 2.0)
+        return [round(_clamp(a[0], MARGIN, dims[0] - MARGIN), 3),
+                round(_clamp(a[1], MARGIN, dims[1] - MARGIN), 3),
+                round(_clamp(a[2], MARGIN, dims[2] - MARGIN), 3)]
     mx = min(0.9, dims[0] * 0.22)
     my = min(0.9, dims[1] * 0.22)
     mz = min(0.45, dims[2] * 0.16)
@@ -405,6 +423,14 @@ def build_plan(project):
     fill = _clamp(float(getattr(sp, "fill", 0.7)), 0.1, 1.0)
     speed = float(getattr(sp, "motion_speed", 0.6))
     step = float(getattr(sp, "motion_step", 0.05))
+    arr_anchor = []
+    for arr in (project.mic_arrays or []):
+        if arr.id == getattr(project.synth, "mic_array_id", "") and arr.anchor:
+            arr_anchor = [float(v) for v in arr.anchor]
+    mic_placement = str(getattr(sp, "mic_placement", "random") or "random").lower()
+    mic_anchor = [float(v) for v in (getattr(sp, "mic_anchor", None) or [])] or arr_anchor
+    if mic_anchor and mic_placement == "random":
+        mic_placement = "manual"
     h0 = float(getattr(sp, "height_min", -0.6))
     h1 = float(getattr(sp, "height_max", 0.8))
 
@@ -463,7 +489,7 @@ def build_plan(project):
             room_entry["held_out"] = bool(group == "test" and cond["held_out"])
             room_counts[room_entry["id"]] = room_counts.get(room_entry["id"], 0) + 1
             dims = room_entry["dims"]
-            anchor = _mic_anchor(rng, dims)
+            anchor = _mic_anchor(rng, dims, mic_placement, mic_anchor)
             motion = normalize_motion(room_entry.get("motion"))
 
             sources = []
@@ -582,6 +608,17 @@ def build_plan(project):
                            "coverage": 0.0, "min": 0, "mean": 0.0, "max": 0,
                            "feasible": False, "reason": item["reason"]}
 
+    # Одна комната подряд: ism_custom переиспользует предподсчёт путей,
+    # при чередовании комнат выигрыш теряется. Порядок частей сохраняем.
+    part_rank = {part: i for i, part in enumerate(SPLITS)}
+    scenes.sort(key=lambda s: (part_rank.get(s.get("split"), len(SPLITS)),
+                               str((s.get("room") or {}).get("id", ""))))
+    for index, scene in enumerate(scenes, start=1):
+        scene["id"] = "sc_{:04d}".format(index)
+    room_switches = sum(
+        1 for a, b in zip(scenes, scenes[1:])
+        if (a.get("room") or {}).get("id") != (b.get("room") or {}).get("id"))
+
     uses = list(usage.values())
     split_members = {key: 0 for key in SPLITS}
     for value in splits.values():
@@ -618,6 +655,8 @@ def build_plan(project):
                                 "coverage": (len(rep_cell) / float(need)) if need else 1.0},
         "room_cells": {"total": len(cells), "pool": len(pool),
                        "min_scenes": min(room_counts.values()) if room_counts else 0},
+        "room_switches": room_switches,
+        "room_runs": (room_switches + 1) if scenes else 0,
         "class_angle_deviation": round(max_deviation, 4),
         "splits": split_members,
         "split_scenes": split_scenes,

@@ -30,15 +30,45 @@ def demo_assets_dir():
     return Path(__file__).resolve().parent.parent / "demo_assets"
 
 
-def default_demo_folder():
+def _persistent_user_folder():
     home = Path.home()
     docs = home / "Documents"
     base = docs if docs.is_dir() else home
-    candidate = base / "acustic_demo"
+    return base / "acustic_demo"
+
+
+def _writable(path):
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".write_probe"
+        probe.write_bytes(b"ok")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def demo_project_dir():
+    """Каталог демо-проекта: внутри репозитория, вне его — только если он недоступен.
+
+    В собранном приложении каталог рядом с исполняемым файлом временный,
+    поэтому там демо остаётся в домашней папке пользователя.
+    """
+    if getattr(sys, "frozen", False):
+        return _persistent_user_folder()
+    candidate = Path(__file__).resolve().parent.parent / "demo"
+    if _writable(candidate):
+        return candidate
+    return _persistent_user_folder()
+
+
+def default_demo_folder():
+    base = demo_project_dir()
+    candidate = base
     if candidate.is_dir() and not (candidate / "project.json").is_file() and any(candidate.iterdir()):
         index = 2
         while True:
-            alt = base / "acustic_demo_{}".format(index)
+            alt = base.parent / "{}_{}".format(base.name, index)
             if not alt.exists():
                 return alt
             index += 1

@@ -33,28 +33,26 @@ class SplitBar(QtWidgets.QWidget):
         self.setCursor(Qt.PointingHandCursor)
 
     def set_values(self, train, val, test):
-        train = max(0.0, float(train))
-        val = max(0.0, float(val))
-        test = max(0.0, float(test))
-        total = max(1e-6, train + val + test)
-        self._train, self._val, self._test = train / total, val / total, test / total
+        """Каскад: обучение и проверка независимы, экзамен — остаток."""
+        train = min(1.0, max(0.0, float(train)))
+        val = min(1.0, max(0.0, float(val)))
+        val = min(val, max(0.0, 1.0 - train))
+        self._train, self._val = train, val
+        self._test = max(0.0, 1.0 - train - val)
         self.update()
 
     def set_share(self, key, value):
-        """Задаёт долю одной части (0..1), перераспределяя остаток между двумя другими."""
+        """Каскад: предыдущие части не двигаются, забирает только экзамен."""
         value = min(1.0, max(0.0, float(value)))
-        values = self.values()
-        others = [k for k in ("train", "val", "test") if k != key]
-        rest = 1.0 - value
-        other_sum = sum(values[k] for k in others)
-        if other_sum <= 1e-9:
-            for k in others:
-                values[k] = rest / 2.0
+        if key == "test":
+            return
+        if key == "train":
+            self._train = value
+            self._val = min(self._val, max(0.0, 1.0 - value))
         else:
-            for k in others:
-                values[k] = values[k] / other_sum * rest
-        values[key] = value
-        self.set_values(values["train"], values["val"], values["test"])
+            self._val = min(value, max(0.0, 1.0 - self._train))
+        self._test = max(0.0, 1.0 - self._train - self._val)
+        self.update()
         self.changed.emit()
 
     def values(self):
@@ -102,17 +100,13 @@ class SplitBar(QtWidgets.QWidget):
         x = event.position().x() if hasattr(event, "position") else event.pos().x()
         f = self._frac(x)
         if self._drag == "train":
-            if self._val > 0.001:
-                self._train = min(f, 1.0 - self._test - 0.02)
-                self._train = max(0.02, self._train)
-                self._val = max(0.0, 1.0 - self._train - self._test)
-            else:
-                self._train = min(0.98, max(0.02, f))
-                self._test = 1.0 - self._train
+            train = min(1.0, max(0.0, f))
+            self._train = train
+            self._val = min(self._val, max(0.0, 1.0 - train))
         else:
-            boundary = min(0.98, max(self._train + 0.02, f))
-            self._val = boundary - self._train
-            self._test = 1.0 - boundary
+            boundary = min(1.0, max(self._train, f))
+            self._val = max(0.0, boundary - self._train)
+        self._test = max(0.0, 1.0 - self._train - self._val)
         self.update()
         self.changed.emit()
 
@@ -284,8 +278,7 @@ class SamplingTab(QtWidgets.QWidget):
         left = QtWidgets.QScrollArea()
         left.setWidgetResizable(True)
         left.setFrameShape(QtWidgets.QFrame.NoFrame)
-        left.setMinimumWidth(350)
-        left.setMaximumWidth(640)
+        left.setMinimumWidth(360)
         left.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         panel = QtWidgets.QWidget()
         form = QtWidgets.QVBoxLayout(panel)
@@ -372,6 +365,9 @@ class SamplingTab(QtWidgets.QWidget):
             spin.setSuffix(" %")
             spin.setMinimumWidth(82)
             spin.setToolTip(title + ": доля сцен/классов этой части")
+            if key == "test":
+                spin.setReadOnly(True)
+                spin.setToolTip("Экзамен: остаток 100 % − обучение − проверка")
             spin.valueChanged.connect(lambda value, k=key: self._on_split_spin_changed(k, value))
             self.split_spins[key] = spin
             split_row.addWidget(QtWidgets.QLabel(title))
@@ -406,9 +402,9 @@ class SamplingTab(QtWidgets.QWidget):
         self.scenario_table.setColumnCount(6)
         self.scenario_table.setHorizontalHeaderLabels(
             ["Смесь групп", "Вес", "Доля, %", "Наложение, %", "Комбинаций", "Покрыто"])
-        self.scenario_table.setMaximumHeight(260)
         self.scenario_table.horizontalHeader().setStretchLastSection(True)
-        right.addWidget(self.scenario_table)
+        self.scenario_table.setMinimumHeight(220)
+        right.addWidget(self.scenario_table, 1)
 
         buttons = QtWidgets.QHBoxLayout()
         self.btn_scn_add = QtWidgets.QPushButton("Добавить смесь")
@@ -425,14 +421,17 @@ class SamplingTab(QtWidgets.QWidget):
         self.coverage_view = QtWidgets.QPlainTextEdit()
         self.coverage_view.setReadOnly(True)
         self.coverage_view.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
-        right.addWidget(self.coverage_view, 1)
+        self.coverage_view.setMaximumHeight(190)
+        right.addWidget(self.coverage_view, 0)
 
         right_wrap = QtWidgets.QWidget()
         right_wrap.setLayout(right)
         splitter.addWidget(right_wrap)
-        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([420, 880])
+        splitter.setSizes([500, 500])
+        self._splitter = splitter
+        self._split_sized = False
 
         self.btn_plan.clicked.connect(self.build)
         self.btn_clear.clicked.connect(self.clear)
@@ -466,6 +465,14 @@ class SamplingTab(QtWidgets.QWidget):
             event.ignore()
             return True
         return super().eventFilter(obj, event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not getattr(self, "_split_sized", False):
+            self._split_sized = True
+            total = max(700, self.width())
+            half = total // 2
+            self._splitter.setSizes([half, total - half])
 
     def refresh(self):
         self._loading = True
