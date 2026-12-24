@@ -91,29 +91,16 @@ class TreeTab(QtWidgets.QWidget):
 
         project = self.controller.project
 
-        def add_class(node, parent_item):
-            item = QtWidgets.QTreeWidgetItem(parent_item) if parent_item is not None \
-                else QtWidgets.QTreeWidgetItem(self.tree)
+        # Группы плоские: вложенности нет.
+        for node in project.classes:
+            item = QtWidgets.QTreeWidgetItem(self.tree)
             item.setText(0, node.name)
             item.setData(0, Qt.UserRole, ("class", node.id))
-            root_id = node.id
-            probe = node
-            guard = 0
-            while probe.parent and guard < 32:
-                parent_node = project.find_class(probe.parent)
-                if parent_node is None:
-                    break
-                probe = parent_node
-                root_id = probe.id
-                guard += 1
-            color = QtGui.QColor(_color_for(root_id))
+            color = QtGui.QColor(_color_for(node.id))
             item.setForeground(0, QtGui.QBrush(color))
             font = item.font(0)
             font.setBold(True)
             item.setFont(0, font)
-
-            for child in project.children(node.id):
-                add_class(child, item)
             reps = [r for r in project.representatives if r.class_id == node.id]
             for rep in sorted(reps, key=lambda r: r.name.lower()):
                 rep_item = QtWidgets.QTreeWidgetItem(item)
@@ -121,13 +108,10 @@ class TreeTab(QtWidgets.QWidget):
                 rep_item.setData(0, Qt.UserRole, ("rep", rep.id))
                 rep_item.setForeground(0, QtGui.QBrush(color.lighter(115)))
 
-        for root in project.children(""):
-            add_class(root, None)
-
         orphans = [r for r in project.representatives if not r.class_id]
         if orphans:
             group = QtWidgets.QTreeWidgetItem(self.tree)
-            group.setText(0, "Без группы")
+            group.setText(0, "Без группы (не участвуют в выборке)")
             group.setData(0, Qt.UserRole, ("unassigned", ""))
             group.setForeground(0, QtGui.QBrush(QtGui.QColor("#6b7280")))
             for rep in sorted(orphans, key=lambda r: r.name.lower()):
@@ -140,11 +124,12 @@ class TreeTab(QtWidgets.QWidget):
 
     def _update_buttons(self):
         opened = self.controller.is_open
-        selected = self._selected() is not None
+        selected = self._selected()
+        editable = selected is not None and selected[0] in ("class", "rep")
         self.btn_add_class.setEnabled(opened)
         self.btn_add_rep.setEnabled(opened)
-        self.btn_rename.setEnabled(opened and selected)
-        self.btn_delete.setEnabled(opened and selected)
+        self.btn_rename.setEnabled(opened and editable)
+        self.btn_delete.setEnabled(opened and editable)
 
     # ---------- действия ----------
 
@@ -155,20 +140,14 @@ class TreeTab(QtWidgets.QWidget):
     def add_class(self):
         if not self.controller.is_open:
             return
-        parent = self._class_context()
         project = self.controller.project
-        title = "Новая группа"
-        label = "Название группы:"
-        if parent:
-            node = project.find_class(parent)
-            label = "Название группы внутри «{}»:".format(node.name if node else parent)
-        name, ok = QtWidgets.QInputDialog.getText(self, title, label)
+        name, ok = QtWidgets.QInputDialog.getText(self, "Новая группа", "Название группы:")
         if not ok or not name.strip():
             return
         existing = {c.id for c in project.classes}
         class_id = self._slug(name.strip(), existing)
         try:
-            self.controller.add_class(class_id, name.strip(), parent)
+            self.controller.add_class(class_id, name.strip())
         except Exception as exc:
             QtWidgets.QMessageBox.critical(self, "Ошибка", str(exc))
             return
@@ -179,8 +158,8 @@ class TreeTab(QtWidgets.QWidget):
             return
         parent = self._class_context()
         node = self.controller.project.find_class(parent) if parent else None
-        label = ("Название класса (метки) внутри «{}»:".format(node.name)
-                 if node is not None else "Название класса (метки):")
+        label = ("Название класса (метки) в группе «{}»:".format(node.name)
+                 if node is not None else "Название класса (метки), без группы:")
         name, ok = QtWidgets.QInputDialog.getText(self, "Новый класс", label)
         if not ok or not name.strip():
             return
@@ -196,6 +175,8 @@ class TreeTab(QtWidgets.QWidget):
         if selected is None:
             return
         kind, identifier = selected
+        if kind not in ("class", "rep"):
+            return
         project = self.controller.project
         if kind == "class":
             node = project.find_class(identifier)
@@ -241,23 +222,26 @@ class TreeTab(QtWidgets.QWidget):
         if selected is None:
             return
         kind, identifier = selected
+        if kind not in ("class", "rep"):
+            return
         project = self.controller.project
         if kind == "class":
             node = project.find_class(identifier)
             if node is None:
                 return
-            subtree = project.descendants(identifier)
-            reps = [r for r in project.representatives if r.class_id in subtree]
+            reps = [r for r in project.representatives if r.class_id == identifier]
             markings = sum(len(project.markings_of_representative(r.id)) for r in reps)
-            text = ("Удалить группу «{}» и все её классы?\n\n"
-                    "Групп: {}\nКлассов: {}\nОтметок разметки: {}").format(
-                        node.name, len(subtree), len(reps), markings)
+            text = ("Удалить группу «{}»?\n\n"
+                    "Классы останутся без группы (не будут участвовать в выборке): {}\n"
+                    "Отметки разметки сохранятся: {}\n"
+                    "План выборки будет сброшен.").format(node.name, len(reps), markings)
         else:
             node = project.find_representative(identifier)
             if node is None:
                 return
             markings = len(project.markings_of_representative(identifier))
-            text = "Удалить класс «{}»?\n\nОтметок разметки: {}".format(node.name, markings)
+            text = ("Удалить класс «{}»?\n\nОтметок разметки: {}\n"
+                    "План выборки будет сброшен.").format(node.name, markings)
 
         if not yes_no(self, "Удаление", text + "\n\nДействие можно отменить."):
             return

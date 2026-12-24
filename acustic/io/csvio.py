@@ -5,16 +5,13 @@ import csv
 import io
 from pathlib import Path
 
-TAXONOMY_COLUMNS = ["class_id", "name", "parent_id", "aliases"]
+TAXONOMY_COLUMNS = ["class_id", "name", "aliases"]
 REPRESENTATIVE_COLUMNS = ["representative_id", "name", "class_id", "weight",
                           "gain_db", "license", "note"]
-RECORDING_COLUMNS = ["recording_id", "file", "duration_s", "sample_rate", "license", "note"]
+RECORDING_COLUMNS = ["recording_id", "file", "collection_id", "duration_s",
+                     "sample_rate", "license", "note"]
 MARKING_COLUMNS = ["recording_id", "representative_id", "label", "onset", "offset",
                    "confidence", "source", "note"]
-SCENE_COLUMNS = ["scene_id", "scenario", "split", "room_id", "room_x", "room_y", "room_z",
-                 "reflect", "t60", "held_out", "representative_id", "class_id",
-                 "collection", "recording_id", "onset", "offset",
-                 "azimuth", "elevation", "distance", "motion", "gain_db", "snr_db"]
 
 ENCODINGS = ("utf-8-sig", "utf-8", "cp1251")
 
@@ -33,6 +30,25 @@ class Table:
 
     def __len__(self):
         return len(self.rows)
+
+
+def decode_text(raw):
+    """Декодирует байты или возвращает строку. utf-8-sig → utf-8 → cp1251."""
+    if isinstance(raw, str):
+        return raw
+    for enc in ENCODINGS:
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    raise CsvError("Не удалось определить кодировку файла")
+
+
+def read_text(path):
+    try:
+        return decode_text(Path(path).read_bytes())
+    except OSError as exc:
+        raise CsvError("Не удалось прочитать файл: {}".format(exc)) from exc
 
 
 def _read_text(path):
@@ -90,7 +106,7 @@ def write_table(path, columns, rows, delimiter=","):
 
 
 def taxonomy_rows(project):
-    return [{"class_id": c.id, "name": c.name, "parent_id": c.parent, "aliases": c.aliases}
+    return [{"class_id": c.id, "name": c.name, "aliases": c.aliases}
             for c in project.classes]
 
 
@@ -101,8 +117,10 @@ def representative_rows(project):
 
 
 def recording_rows(project):
-    return [{"recording_id": r.id, "file": r.file, "duration_s": r.duration_s,
-             "sample_rate": r.sample_rate, "license": r.license, "note": r.note}
+    return [{"recording_id": r.id, "file": r.file,
+             "collection_id": getattr(r, "collection_id", ""),
+             "duration_s": r.duration_s, "sample_rate": r.sample_rate,
+             "license": r.license, "note": r.note}
             for r in project.recordings]
 
 
@@ -111,48 +129,6 @@ def marking_rows(project):
              "label": m.label, "onset": m.onset, "offset": m.offset,
              "confidence": m.confidence, "source": m.source, "note": m.note}
             for m in project.markings]
-
-
-def _collection_name(project, recording_id):
-    rec = project.find_recording(recording_id) if recording_id else None
-    if rec is None:
-        return ""
-    collection = project.find_collection(getattr(rec, "collection_id", ""))
-    return collection.name if collection is not None else ""
-
-
-def scene_rows(project):
-    rows = []
-    for scene in (project.plan or {}).get("scenes", []):
-        room = scene.get("room", {})
-        dims = room.get("dims", [0, 0, 0])
-        for source in scene.get("sources", []):
-            doa = source.get("doa", {})
-            rows.append({
-                "scene_id": scene.get("id", ""),
-                "scenario": "+".join(scene.get("classes", [])),
-                "split": source.get("split", scene.get("split", "")),
-                "room_id": room.get("id", ""),
-                "reflect": room.get("reflect", ""),
-                "held_out": int(bool(room.get("held_out"))),
-                "room_x": dims[0] if len(dims) > 0 else "",
-                "room_y": dims[1] if len(dims) > 1 else "",
-                "room_z": dims[2] if len(dims) > 2 else "",
-                "t60": room.get("t60", ""),
-                "representative_id": source.get("representative_id", ""),
-                "class_id": source.get("class_id", ""),
-                "recording_id": source.get("recording_id", ""),
-                "collection": _collection_name(project, source.get("recording_id", "")),
-                "onset": source.get("onset", ""),
-                "offset": source.get("offset", ""),
-                "azimuth": doa.get("azimuth", ""),
-                "elevation": doa.get("elevation", ""),
-                "distance": doa.get("distance", ""),
-                "motion": source.get("motion", ""),
-                "gain_db": source.get("gain_db", ""),
-                "snr_db": scene.get("snr", ""),
-            })
-    return rows
 
 
 def write_all(project, folder):

@@ -1,20 +1,25 @@
 # -*- coding: utf-8 -*-
 """Рабочая разметка проекта: CSV class,start,end в <проект>/annotations/.
 
-Источник (папка датасета) неприкосновенен: приложение никогда не пишет рядом
-с WAV. Рабочий файл лежит в проекте и совпадает по формату с датасетным,
-поэтому переносится в другой проект без преобразований. Откат к исходной
-разметке — через снимок оригинала (io/originals).
+Имя файла включает id записи и stem WAV, поэтому две записи с одинаковым
+именем WAV из разных наборов не перезаписывают и не подменяют разметку друг
+друга. Файл перезаписывается атомарно, без плодящихся копий *_2.csv.
 """
 
 import csv
 import io
+import re
 from pathlib import Path
 
 from ..model.schema import Marking, new_id
 
 WORK_DIR = "annotations"
 HEADER = ["class", "start", "end"]
+
+
+def _safe(text):
+    value = re.sub(r"[^\w.-]+", "_", str(text or ""), flags=re.UNICODE).strip("._")
+    return value or "rec"
 
 
 def work_dir(controller):
@@ -24,21 +29,9 @@ def work_dir(controller):
 
 
 def annotation_path(controller, recording):
-    name = Path(recording.file).stem or recording.id
-    return work_dir(controller) / (name + ".csv")
-
-
-def _unique_path(controller, recording):
-    path = annotation_path(controller, recording)
-    if not path.exists():
-        return path
-    stem = path.stem
-    index = 2
-    while True:
-        candidate = path.with_name("{}_{}.csv".format(stem, index))
-        if not candidate.exists():
-            return candidate
-        index += 1
+    stem = Path(recording.file).stem or recording.id or "rec"
+    name = "{}__{}.csv".format(_safe(recording.id), _safe(stem))
+    return work_dir(controller) / name
 
 
 def _resolve(project, label):
@@ -51,7 +44,8 @@ def parse_csv(text):
     if not text.strip():
         return []
     first = text.splitlines()[0]
-    delimiter = ";" if first.count(";") > first.count(",") else ","
+    counts = {d: first.count(d) for d in (",", ";", "\t")}
+    delimiter = max(counts, key=lambda d: counts[d]) if any(counts.values()) else ","
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
     rows = [r for r in reader if any(str(v).strip() for v in r)]
     if len(rows) < 2:
@@ -88,12 +82,21 @@ def parse_csv(text):
 
 
 def load(controller, recording):
+    from . import csvio
     path = annotation_path(controller, recording)
     if not path.is_file():
         return 0
-    rows = parse_csv(path.read_text(encoding="utf-8-sig", errors="replace"))
+    try:
+        text = csvio.read_text(path)
+    except csvio.CsvError:
+        return 0
+    rows = parse_csv(text)
+    if not rows:
+        # пустой/битый файл не должен молча стирать существующую разметку
+        return 0
     project = controller.project
     duration = float(recording.duration_s or 0.0)
+    controller._push("Загрузка рабочей разметки")
     project.markings = [m for m in project.markings if m.recording_id != recording.id]
     added = 0
     for row in rows:
@@ -103,25 +106,36 @@ def load(controller, recording):
             offset = min(offset, duration)
         if offset - onset < 0.01:
             continue
-        class_id = _resolve(project, row["label"])
-        project.markings.append(Marking(new_id("mk"), recording.id, class_id,
-                                        onset, offset, 1.0, "import", "", row["label"]))
+        rep_id = _resolve(project, row["label"])
+        project.markings.append(Marking(new_id("mk"), recording.id, rep_id,
+                                        round(onset, 4), round(offset, 4),
+                                        1.0, "import", "", row["label"]))
         added += 1
+    controller.touch()
     return added
 
 
 def save(controller, recording):
     project = controller.project
     marks = project.markings_of(recording.id)
-    path = _unique_path(controller, recording)
+    path = annotation_path(controller, recording)
+    if not marks:
+        try:
+            if path.exists():
+                path.unlink()
+        except OSError:
+            pass
+        return path
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n", quoting=csv.QUOTE_ALL)
     writer.writerow(HEADER)
     for mark in marks:
         rep = project.find_representative(mark.representative_id) if mark.representative_id else None
         label = rep.name if rep else (mark.label or "")
-        writer.writerow([label, "{:.3f}".format(mark.onset), "{:.3f}".format(mark.offset)])
-    path.write_text(buffer.getvalue(), encoding="utf-8", newline="")
+        writer.writerow([label, "{:.4f}".format(mark.onset), "{:.4f}".format(mark.offset)])
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(buffer.getvalue(), encoding="utf-8", newline="")
+    tmp.replace(path)
     return path
 
 

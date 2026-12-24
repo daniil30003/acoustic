@@ -249,23 +249,37 @@ class WaveformView(QtWidgets.QWidget):
         self._duration = float(duration or 0.0)
         self._selection = (0.0, 0.0)
         self._press_selection = (0.0, 0.0)
+        self._focus = None
+        self._preview = None
         if self._plot is None:
             return
         self._plot.getPlotItem().getViewBox().setLimits(
             xMin=0.0, xMax=max(self._duration, 0.1), minXRange=0.005)
         self.set_markings(self._marks)
+        self._band.setRegion((0.0, 0.0))
         self.fit()
+        # fit() не испускает sigRangeChanged, если диапазон уже совпал
+        # (например, у двух записей одинаковая длительность), поэтому
+        # перерисовываем волну принудительно.
+        self._redraw()
+        self._timer.start()
+        self.selectionChanged.emit(0.0, 0.0)
 
     def clear_audio(self):
         self._data = None
         self._duration = 0.0
         self._focus = None
+        self._preview = None
+        self._selection = (0.0, 0.0)
+        self._press_selection = (0.0, 0.0)
+        self._timer.stop()
         if self._plot is None:
             return
         self._curve_min.setData([], [])
         self._curve_max.setData([], [])
         self._band.setRegion((0, 0))
         self.set_markings([])
+        self.selectionChanged.emit(0.0, 0.0)
 
     def duration(self):
         return self._duration
@@ -525,9 +539,10 @@ class WaveformView(QtWidgets.QWidget):
             if candidates:
                 best = candidates[0]
                 x0, x1 = self._px(best["onset"]), self._px(best["offset"])
-                if abs(x - x0) <= GRAB:
+                edge_zone = min(GRAB, max(2.0, (x1 - x0) / 3.0))
+                if abs(x - x0) <= edge_zone:
                     edge = "left"
-                elif abs(x - x1) <= GRAB:
+                elif abs(x - x1) <= edge_zone:
                     edge = "right"
                 else:
                     edge = "move"
@@ -617,6 +632,14 @@ class WaveformView(QtWidgets.QWidget):
 
     def _double(self, time, x, y):
         time = self._clamp(time)
+        # Сначала учитываем пиксельный допуск ручек: двойной клик по «ручке»
+        # у края фрагмента должен воспроизводить его, а не создавать новый.
+        pixel_hits = self._marks_at(x)
+        if pixel_hits and not any(m["onset"] <= time <= m["offset"] for m in pixel_hits):
+            mark = pixel_hits[0]
+            self.markingSelected.emit(mark["id"])
+            self.markingActivated.emit(mark["id"])
+            return
         decision = resolve_double(self._press_selection, self._selection, time,
                                   self._focused_mark(), self._marks, self._duration)
         if decision["kind"] == "play":

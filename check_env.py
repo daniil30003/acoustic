@@ -29,9 +29,12 @@ def main():
             break
         print("Qt бэкенд   :", name, "нет —", err)
 
+    missing = []
     for name in ("numpy", "pyqtgraph"):
         ver, err = probe(name)
         print("{:<12}: {}".format(name, ver if ver else "нет — " + str(err)))
+        if not ver:
+            missing.append(name)
 
     print()
     print("Аудио-бэкенды:")
@@ -43,8 +46,12 @@ def main():
         print("  не удалось проверить:", exc)
 
     print()
-    if not qt_ok:
-        print("Qt не найден. Выполните: pip install -r requirements.txt")
+    if not qt_ok or missing:
+        if not qt_ok:
+            print("Qt не найден.", end=" ")
+        if missing:
+            print("Не хватает пакетов: {}.".format(", ".join(missing)), end=" ")
+        print("Выполните: pip install -r requirements.txt")
         return 1
     print("Окружение пригодно для запуска.")
     return 0

@@ -16,19 +16,46 @@ def envelope(rir, fs, win_ms=5.0):
     return np.sqrt((x[:n].reshape(-1, win) ** 2).mean(axis=1))
 
 
-def first_arrival(rir, fs, threshold=0.02):
+def first_arrival(rir, fs, threshold=0.25):
+    """Время первого значимого прихода (пик первого импульса).
+
+    Порог берётся от глобального максимума; находим первое превышение порога,
+    затем — максимум связного участка выше порога. Так метрика не срабатывает
+    на пре-ринглинг/шумовой хвост перед прямым звуком и не зависит от того,
+    что band-limited импульс (sinc-фильтр) начинается раньше своего пика.
+    """
     x = np.abs(np.asarray(rir, dtype=float).ravel())
     if x.size == 0 or float(x.max()) <= 0.0:
         return None
-    idx = int(np.argmax(x >= threshold * float(x.max())))
+    peak = float(x.max())
+    above = x >= threshold * peak
+    start = int(np.argmax(above))
+    end = start
+    while end + 1 < x.size and above[end + 1]:
+        end += 1
+    idx = start + int(np.argmax(x[start:end + 1]))
     return idx / float(fs)
 
 
-def decay_t60(rir, fs):
-    """Оценка T60 по интегралу Шрёдера, наклон на участке -5…-25 дБ."""
-    x = np.asarray(rir, dtype=float).ravel() ** 2
-    if x.size < 32:
+def decay_t60(rir, fs, guard_ms=5.0):
+    """Оценка T60 по интегралу Шрёдера, наклон на участке -5…-25 дБ.
+
+    Прямой звук и первые 5 мс после его пика исключаются из интеграла:
+    иначе при сильном прямом импульсе EDC скачком уходит ниже -5 дБ, и
+    наклон на «сухом» хвосте получается случайным (вплоть до T60 больше
+    длительности RIR). Если хвост не успевает затухнуть на 25 дБ до конца
+    записи, T60 не определён и возвращается 0.
+    """
+    raw = np.asarray(rir, dtype=float).ravel()
+    if raw.size < 32:
         return 0.0
+    arrival = first_arrival(raw, fs)
+    if arrival is None:
+        return 0.0
+    start = int(round(arrival * fs)) + max(1, int(round(float(guard_ms) * fs / 1000.0)))
+    if start >= raw.size - 8:
+        return 0.0
+    x = raw[start:] ** 2
     edc = np.cumsum(x[::-1])[::-1]
     if edc[0] <= 0:
         return 0.0

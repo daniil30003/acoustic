@@ -1,8 +1,5 @@
 # -*- coding: utf-8 -*-
-"""
-Вкладка «Синтез»: параметры зависят от движка, рендеры лежат по папкам движков,
-сравнение работает для любого числа движков.
-"""
+"""Вкладка «Синтез»: план, параметры движка, рендер, сравнение движков."""
 
 import time
 from pathlib import Path
@@ -17,6 +14,21 @@ def _engine_by_id(engine_id):
         if engine.id == engine_id:
             return engine
     return None
+
+
+def _render_wav_path(controller, engine_id, scene):
+    from ..synth.render import renders_dir, exports_dir
+    splits = ("train", "val", "test")
+    split = scene.get("split", "")
+    base = exports_dir(controller) / "renders" / str(engine_id)
+    candidates = []
+    if split in splits:
+        candidates.append(base / split / (scene["id"] + ".wav"))
+    candidates.append(base / (scene["id"] + ".wav"))
+    for path in candidates:
+        if path.is_file():
+            return path
+    return candidates[0]
 
 
 def _test_scene(controller):
@@ -38,11 +50,12 @@ def _test_scene(controller):
             "room": {"id": "test", "cell": "test", "dims": [5.0, 4.0, 2.8],
                      "reflect": 0.5, "t60": 0.3, "abs6": [0.5] * 6,
                      "motion": "static", "held_out": False},
+            "mic_anchor": [2.5, 2.0, 1.4],
             "sources": [{
                 "representative_id": rep.id, "class_id": rep.class_id,
                 "recording_id": rec.id, "onset": 0.2,
                 "offset": round(0.2 + (offset - mark.onset), 3),
-                "clip_onset": mark.onset, "gain_db": 0.0,
+                "clip_onset": mark.onset, "gain_db": 0.0, "snr_db": 20.0,
                 "path": [[2.5, 2.0, 1.4]], "position": [2.5, 2.0, 1.4],
                 "motion": "static",
                 "doa": {"azimuth": 0.0, "elevation": 0.0, "distance": 1.0},
@@ -53,7 +66,7 @@ def _test_scene(controller):
 
 
 class RenderWorker(QtCore.QThread):
-    progress = Signal(int, int, str)
+    progress = Signal(int, int, str, bool)
     log = Signal(str)
     done_all = Signal(dict)
 
@@ -71,42 +84,55 @@ class RenderWorker(QtCore.QThread):
     def run(self):
         from ..synth.render import SceneRenderer, write_events_csv, renders_dir
         from ..synth.wavwrite import write_wav
+        from ..synth.arrays import spec_from_project
 
-        engine = _engine_by_id(self._engine_id)
-        out = renders_dir(self._controller, self._engine_id)
-        names = {r.id: r.name for r in self._controller.project.representatives}
-        results = {"ok": 0, "errors": [], "engine": self._engine_id}
-        for index, scene in enumerate(self._scenes):
-            if self._cancel:
-                results["errors"].append("остановлено пользователем")
-                break
-            self.progress.emit(index, len(self._scenes),
-                               "{}: сцена {} из {}".format(self._engine_id, index + 1,
-                                                           len(self._scenes)))
-            try:
-                if engine is None or not engine.available():
-                    raise RuntimeError(getattr(engine, "reason", "") or
-                                       "движок {} недоступен".format(self._engine_id))
-                result = SceneRenderer(self._controller, engine, self._cfg).render(scene)
-            except Exception as exc:
-                results["errors"].append("{}: {}".format(scene["id"], exc))
-                self.log.emit("{}: ошибка: {}".format(scene["id"], exc))
-                self.progress.emit(index + 1, len(self._scenes),
-                                   "{}: ошибка".format(scene["id"]))
-                continue
-            wav = out / (scene["id"] + ".wav")
-            preview = out / (scene["id"] + "_mic1.wav")
-            events = out / (scene["id"] + ".csv")
-            write_wav(wav, result["channels"], result["sample_rate"])
-            write_wav(preview, [result["channels"][0]], result["sample_rate"])
-            from ..synth.render import array_setup
-            _mics, anchor, _spec = array_setup(scene, self._cfg)
-            write_events_csv(events, scene, self._cfg.get("time_step"),
-                             result["sample_rate"], names, anchor)
-            results["ok"] += 1
-            self.progress.emit(index + 1, len(self._scenes),
-                               "{}: готово".format(scene["id"]))
-        self.done_all.emit(results)
+        results = {"ok": 0, "errors": [], "engine": self._engine_id,
+                   "completed": [], "cancelled": False}
+        try:
+            engine = _engine_by_id(self._engine_id)
+            names = {r.id: r.name for r in self._controller.project.representatives}
+            total = len(self._scenes)
+            for index, scene in enumerate(self._scenes):
+                if self._cancel:
+                    results["cancelled"] = True
+                    self.log.emit("Остановлено пользователем")
+                    break
+                self.progress.emit(index, total,
+                                   "{}: сцена {} из {}".format(self._engine_id, index + 1, total),
+                                   False)
+                try:
+                    if engine is None or not engine.available():
+                        raise RuntimeError(getattr(engine, "reason", "") or
+                                           "движок {} недоступен".format(self._engine_id))
+                    result = SceneRenderer(self._controller, engine, self._cfg).render(scene)
+                    split = scene.get("split", "train")
+                    out = renders_dir(self._controller, self._engine_id, split)
+                    wav = out / (scene["id"] + ".wav")
+                    events = out / (scene["id"] + ".csv")
+                    write_wav(wav, result["channels"], result["sample_rate"])
+                    from ..synth.render import array_setup
+                    mics, anchor, _spec = array_setup(scene, self._cfg)
+                    write_events_csv(events, scene, self._cfg.get("time_step"),
+                                     result["sample_rate"], names, anchor)
+                    # превью _mic1 больше не создаётся; чистим возможный старый файл
+                    for stale in (out / (scene["id"] + "_mic1.wav"),
+                                  renders_dir(self._controller, self._engine_id)
+                                  / (scene["id"] + "_mic1.wav")):
+                        try:
+                            if stale.is_file():
+                                stale.unlink()
+                        except OSError:
+                            pass
+                except Exception as exc:
+                    results["errors"].append("{}: {}".format(scene.get("id", "?"), exc))
+                    self.log.emit("{}: ошибка: {}".format(scene.get("id", "?"), exc))
+                    self.progress.emit(index, total, "✗ ошибка", False)
+                    continue
+                results["ok"] += 1
+                results["completed"].append(scene.get("id", ""))
+                self.progress.emit(index, total, "✓", True)
+        finally:
+            self.done_all.emit(results)
 
 
 class EngineTestWorker(QtCore.QThread):
@@ -116,38 +142,52 @@ class EngineTestWorker(QtCore.QThread):
     def __init__(self, controller, parent=None):
         super().__init__(parent)
         self._controller = controller
+        self._cancel = False
+
+    def request_cancel(self):
+        self._cancel = True
 
     def run(self):
         from ..synth import registry
         from ..synth.render import SceneRenderer
-        scene = _test_scene(self._controller) if self._controller.is_open else None
-        cfg = {"sample_rate": 8000, "ir_duration": 0.3, "mic_radius": 0.05,
-               "motion_segments": 1, "gain_db": -6.0, "engine_params": {"max_order": 4}}
         ok_count = total = 0
-        for engine in registry.engines():
-            total += 1
-            ident = getattr(engine, "id", "?")
+        summary = "Проверка не выполнена"
+        try:
+            scene = None
             try:
-                available = engine.available()
-                reason = "" if available else (getattr(engine, "reason", "") or "недоступен")
+                scene = _test_scene(self._controller) if self._controller.is_open else None
             except Exception as exc:
-                available, reason = False, str(exc)
-            if not available:
-                self.log.emit("{}: недоступен — {}".format(ident, reason))
-                continue
-            if scene is None:
-                self.log.emit("{}: доступен, тест пропущен (нужен проект с разметкой)".format(ident))
-                ok_count += 1
-                continue
-            started = time.perf_counter()
-            try:
-                SceneRenderer(self._controller, engine, cfg).render(scene)
-                ok_count += 1
-                self.log.emit("{}: тестовый рендер за {:.2f} с".format(
-                    ident, time.perf_counter() - started))
-            except Exception as exc:
-                self.log.emit("{}: доступен, но рендер не смог — {}".format(ident, exc))
-        self.done.emit("Движков: {}, работают: {}".format(total, ok_count))
+                self.log.emit("Тестовая сцена не собрана: {}".format(exc))
+            cfg = {"sample_rate": 8000, "ir_duration": 0.3, "mic_radius": 0.05,
+                   "motion_segments": 1, "gain_db": -6.0, "engine_params": {"max_order": 4}}
+            for engine in registry.engines():
+                if self._cancel:
+                    self.log.emit("Проверка остановлена пользователем")
+                    break
+                total += 1
+                ident = getattr(engine, "id", "?")
+                try:
+                    available = engine.available()
+                    reason = "" if available else (getattr(engine, "reason", "") or "недоступен")
+                except Exception as exc:
+                    available, reason = False, str(exc)
+                if not available:
+                    self.log.emit("{}: недоступен — {}".format(ident, reason))
+                    continue
+                if scene is None:
+                    self.log.emit("{}: доступен, рендер пропущен (нужен проект с разметкой)".format(ident))
+                    continue
+                started = time.perf_counter()
+                try:
+                    SceneRenderer(self._controller, engine, cfg).render(scene)
+                    ok_count += 1
+                    self.log.emit("{}: тестовый рендер за {:.2f} с".format(
+                        ident, time.perf_counter() - started))
+                except Exception as exc:
+                    self.log.emit("{}: доступен, но рендер не смог — {}".format(ident, exc))
+            summary = "Движков: {}, работают: {}".format(total, ok_count)
+        finally:
+            self.done.emit(summary)
 
 
 class SynthesisTab(QtWidgets.QWidget):
@@ -161,8 +201,14 @@ class SynthesisTab(QtWidgets.QWidget):
         self._engine_queue = []
         self._param_widgets = {}
         self._compare_buttons = []
+        self._plan_rows = []
         self._build_ui()
         self.refresh()
+
+    def _notify_lock(self, locked):
+        window = self.window()
+        if window is not None and hasattr(window, "set_busy_lock"):
+            window.set_busy_lock(locked)
 
     def _row(self, layout, label_text, widget):
         row = QtWidgets.QHBoxLayout()
@@ -205,7 +251,14 @@ class SynthesisTab(QtWidgets.QWidget):
         self.spin_ir.setRange(0.1, 4.0)
         self.spin_ir.setDecimals(2)
         self.spin_ir.setSuffix(" с")
-        self._row(lay, "Длина импульса:", self.spin_ir)
+        self._row(lay, "Длина импульса, с:", self.spin_ir)
+
+        self.spin_time_step = QtWidgets.QDoubleSpinBox()
+        self.spin_time_step.setRange(0.005, 1.0)
+        self.spin_time_step.setDecimals(3)
+        self.spin_time_step.setSingleStep(0.01)
+        self.spin_time_step.setSuffix(" с")
+        self._row(lay, "Шаг событий (CSV), с:", self.spin_time_step)
 
         self.array_combo = QtWidgets.QComboBox()
         self._row(lay, "Микрофонный массив:", self.array_combo)
@@ -241,7 +294,7 @@ class SynthesisTab(QtWidgets.QWidget):
 
         self.btn_render_some = QtWidgets.QPushButton("Рендерить первые N сцен")
         self.btn_render_all = QtWidgets.QPushButton("Рендерить весь план")
-        self.btn_render_every = QtWidgets.QPushButton("Рендерить всеми движками")
+        self.btn_render_every = QtWidgets.QPushButton("Рендерить первые N сцен всеми движками")
         self.btn_test = QtWidgets.QPushButton("Проверить движки")
         self.btn_cancel = QtWidgets.QPushButton("Остановить")
         self.btn_open = QtWidgets.QPushButton("Открыть папку результатов")
@@ -265,11 +318,14 @@ class SynthesisTab(QtWidgets.QWidget):
         self.progress_bar.setMinimumHeight(18)
         right.addWidget(self.progress_bar)
 
-        self.job_table = QtWidgets.QTableWidget()
-        self.job_table.setColumnCount(3)
-        self.job_table.setHorizontalHeaderLabels(["Сцена", "Статус", "Движок"])
-        self.job_table.horizontalHeader().setStretchLastSection(True)
-        right.addWidget(self.job_table, 1)
+        self.plan_table = QtWidgets.QTableWidget()
+        self.plan_table.setColumnCount(10)
+        self.plan_table.setHorizontalHeaderLabels(
+            ["✓", "Пример", "Смесь групп", "Часть", "Комната, м", "Эхо, с",
+             "Движение", "Звуков", "SNR, дБ", "Новые условия"])
+        self.plan_table.horizontalHeader().setStretchLastSection(True)
+        self.plan_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        right.addWidget(self.plan_table, 1)
 
         compare = QtWidgets.QGroupBox("Сравнение движков")
         cmp_layout = QtWidgets.QVBoxLayout(compare)
@@ -295,7 +351,7 @@ class SynthesisTab(QtWidgets.QWidget):
 
         self.log_view = QtWidgets.QPlainTextEdit()
         self.log_view.setReadOnly(True)
-        self.log_view.setMaximumHeight(140)
+        self.log_view.setMaximumHeight(130)
         self.log_view.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
         right.addWidget(self.log_view)
 
@@ -319,8 +375,11 @@ class SynthesisTab(QtWidgets.QWidget):
         self.btn_array.clicked.connect(self.edit_array)
         self.spin_scale.valueChanged.connect(self._on_param_changed)
         self.rate_combo.currentIndexChanged.connect(self._on_param_changed)
-        for spin in (self.spin_ir, self.spin_segments, self.spin_gain):
+        if self.rate_combo.lineEdit() is not None:
+            self.rate_combo.lineEdit().editingFinished.connect(self._on_param_changed)
+        for spin in (self.spin_ir, self.spin_time_step, self.spin_segments, self.spin_gain):
             spin.valueChanged.connect(self._on_param_changed)
+        self.plan_table.itemDoubleClicked.connect(self._on_plan_double_click)
 
     # ---------- параметры ----------
 
@@ -331,6 +390,7 @@ class SynthesisTab(QtWidgets.QWidget):
             self._reload_arrays()
             self._reload_engines()
             self._reload_params()
+            self._reload_plan_table()
             self._update_buttons()
             self._bind_volume()
             self._reload_compare()
@@ -348,6 +408,7 @@ class SynthesisTab(QtWidgets.QWidget):
         spec = self.controller.project.synth
         self.rate_combo.setEditText(str(int(spec.sample_rate)))
         self.spin_ir.setValue(float(spec.ir_duration))
+        self.spin_time_step.setValue(float(getattr(spec, "time_step", 0.05)))
         self.spin_scale.setValue(float(getattr(spec, "mic_scale", 1.0)))
         self.spin_segments.setValue(int(spec.motion_segments))
         self.spin_gain.setValue(int(round(float(spec.gain_db))))
@@ -372,8 +433,13 @@ class SynthesisTab(QtWidgets.QWidget):
             self.engine_combo.addItem(label, ident)
             index = self.engine_combo.count() - 1
             self.engine_combo.setItemData(index, reason or label, Qt.ToolTipRole)
-            if ident == current or (chosen is None and ok):
+            if ident == current:
                 chosen = ident
+        if chosen is None:
+            for engine in registry.engines():
+                if engine.available():
+                    chosen = engine.id
+                    break
         if chosen:
             self.engine_combo.setCurrentIndex(max(0, self.engine_combo.findData(chosen)))
         self.engine_combo.blockSignals(False)
@@ -382,7 +448,7 @@ class SynthesisTab(QtWidgets.QWidget):
         if not self.controller.is_open:
             return {}
         store = getattr(self.controller.project.synth, "per_engine", None)
-        if store is None:
+        if not isinstance(store, dict):
             store = {}
             self.controller.project.synth.per_engine = store
         return dict(store.get(ident, {}))
@@ -423,6 +489,21 @@ class SynthesisTab(QtWidgets.QWidget):
             else:
                 widget.valueChanged.connect(self._on_param_changed)
 
+    def _engine_params_for(self, ident):
+        if not ident:
+            return {}
+        if ident == self.engine_combo.currentData():
+            return self._engine_params()
+        engine = _engine_by_id(ident)
+        schema = engine.params_schema() if engine is not None else []
+        stored = self._stored_params(ident)
+        out = {}
+        for item in schema:
+            key = item.get("key")
+            if key is not None:
+                out[key] = stored.get(key, item.get("default"))
+        return out
+
     def _engine_params(self):
         out = {}
         for key, widget in self._param_widgets.items():
@@ -433,6 +514,8 @@ class SynthesisTab(QtWidgets.QWidget):
     def _on_engine_changed(self, *_):
         self._reload_params()
         self._on_param_changed()
+        self._reload_plan_table()
+        self._update_buttons()
 
     def _on_param_changed(self, *_):
         if self._loading or not self.controller.is_open:
@@ -443,12 +526,13 @@ class SynthesisTab(QtWidgets.QWidget):
             spec.engine = ident
         spec.sample_rate = self._rate_value()
         spec.ir_duration = float(self.spin_ir.value())
+        spec.time_step = float(self.spin_time_step.value())
         spec.mic_array_id = self.array_combo.currentData() or "tetra4"
         spec.mic_scale = float(self.spin_scale.value())
         spec.mic_radius = 0.05 * float(self.spin_scale.value())
         spec.motion_segments = int(self.spin_segments.value())
         spec.gain_db = float(self.spin_gain.value())
-        if not hasattr(spec, "per_engine") or spec.per_engine is None:
+        if not isinstance(getattr(spec, "per_engine", None), dict):
             spec.per_engine = {}
         if ident:
             spec.per_engine[ident] = self._engine_params()
@@ -459,8 +543,24 @@ class SynthesisTab(QtWidgets.QWidget):
         try:
             value = int(text)
         except ValueError:
-            value = int(self.rate_combo.currentData() or 16000)
+            try:
+                value = int(self.rate_combo.currentData() or 16000)
+            except (TypeError, ValueError):
+                value = 16000
         return max(1000, min(384000, value))
+
+    def _cfg(self, engine_id=None):
+        ident = engine_id or self.engine_combo.currentData()
+        return {
+            "sample_rate": self._rate_value(),
+            "ir_duration": float(self.spin_ir.value()),
+            "time_step": float(self.spin_time_step.value()),
+            "mic_radius": 0.05,
+            "mic_array": self._array_spec(),
+            "motion_segments": int(self.spin_segments.value()),
+            "gain_db": float(self.spin_gain.value()),
+            "engine_params": self._engine_params_for(ident),
+        }
 
     def _reload_arrays(self):
         from ..synth.arrays import presets
@@ -497,35 +597,132 @@ class SynthesisTab(QtWidgets.QWidget):
             self.array_combo.setCurrentIndex(index)
         self._on_param_changed()
 
-    def _cfg(self):
-        return {
-            "sample_rate": self._rate_value(),
-            "ir_duration": float(self.spin_ir.value()),
-            "mic_radius": 0.05,
-            "mic_array": self._array_spec(),
-            "motion_segments": int(self.spin_segments.value()),
-            "gain_db": float(self.spin_gain.value()),
-            "engine_params": self._engine_params(),
-        }
+    # ---------- план и статусы ----------
 
     def _scenes(self, limit=None):
         scenes = (self.controller.project.plan or {}).get("scenes", []) \
             if self.controller.is_open else []
         return scenes if limit is None else scenes[:limit]
 
+    def _reload_plan_table(self):
+        self.plan_table.setRowCount(0)
+        self._plan_rows = []
+        if not self.controller.is_open:
+            return
+        project = self.controller.project
+        scenes = self._scenes()
+        self._plan_rows = list(scenes[:5000])
+        names = {"train": "обучение", "val": "проверка", "test": "экзамен"}
+        engine_id = self.engine_combo.currentData()
+        split_names = {"train": "обучение", "val": "проверка", "test": "экзамен"}
+        self.plan_table.setRowCount(len(self._plan_rows))
+        for row, scene in enumerate(self._plan_rows):
+            done = bool(engine_id and _render_wav_path(self.controller, engine_id, scene).is_file())
+            status = QtWidgets.QTableWidgetItem("✓" if done else "")
+            status.setTextAlignment(Qt.AlignCenter)
+            if done:
+                status.setForeground(QtGui.QBrush(QtGui.QColor("#1a9850")))
+                font = status.font()
+                font.setBold(True)
+                status.setFont(font)
+            status.setFlags(status.flags() & ~Qt.ItemIsEditable)
+            self.plan_table.setItem(row, 0, status)
+            values = [scene["id"],
+                      scene.get("scenario_label") or " + ".join(
+                          (project.find_class(c).name if project.find_class(c) else str(c))
+                          for c in scene.get("classes", [])),
+                      names.get(scene.get("split", "train"), scene.get("split", "")),
+                      "{:.1f} x {:.1f} x {:.1f}".format(*scene["room"]["dims"]),
+                      "{:.2f}".format(scene["room"].get("t60", 0.0)),
+                      {"static": "стоячее", "linear": "прямолинейное",
+                       "curved": "криволинейное"}.get(scene["room"].get("motion"),
+                                                      scene["room"].get("motion", "")),
+                      str(len(scene["sources"])),
+                      "{:.1f}".format(float(scene.get("snr", 0.0))),
+                      "да" if scene["room"].get("held_out") else "нет"]
+            for offset, value in enumerate(values, start=1):
+                item = QtWidgets.QTableWidgetItem(value)
+                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                if offset == 1:
+                    item.setData(Qt.UserRole, scene["id"])
+                self.plan_table.setItem(row, offset, item)
+        self.plan_table.resizeColumnsToContents()
+        self.plan_table.setColumnWidth(0, 30)
+
+    def _set_status(self, row, text, color=None):
+        if row < 0 or row >= self.plan_table.rowCount():
+            return
+        item = self.plan_table.item(row, 0)
+        if item is None:
+            item = QtWidgets.QTableWidgetItem()
+            item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+            self.plan_table.setItem(row, 0, item)
+        item.setText(text)
+        item.setTextAlignment(Qt.AlignCenter)
+        if color:
+            item.setForeground(QtGui.QBrush(QtGui.QColor(color)))
+        else:
+            item.setForeground(QtGui.QBrush(QtGui.QColor("#c0392b")))
+
+    def _on_plan_double_click(self, item):
+        row = item.row()
+        if row < 0 or row >= len(self._plan_rows):
+            return
+        scene = self._plan_rows[row]
+        names = {"train": "обучение", "val": "проверка", "test": "экзамен"}
+        lines = [
+            "Пример: {}   часть: {}".format(scene["id"], names.get(scene.get("split"), "")),
+            "Смесь: {}".format(scene.get("scenario_label", "")),
+            "Комната: {} м, эхо {:.2f} с".format(
+                " x ".join("{:.2f}".format(v) for v in scene["room"]["dims"]),
+                scene["room"].get("t60", 0.0)),
+            "Массив микрофонов: {}".format(scene.get("mic_anchor", "центр")),
+            "Поглощение [x0,x1,y0,y1,пол,потолок]: {}".format(
+                scene["room"].get("abs6", [])),
+            "Движение: {}   SNR сцены: {:.0f} дБ".format(
+                scene["room"]["motion"], scene.get("snr", 0.0)),
+            "", "Звуки:",
+        ]
+        for source in scene["sources"]:
+            rep = self.controller.project.find_representative(source["representative_id"])
+            lines.append("  {}  {:.2f} → {:.2f} с  азимут {:.0f}°  угол {:.0f}°  "
+                         "{:.2f} м  SNR {:.0f} дБ".format(
+                             rep.name if rep else source["representative_id"],
+                             source["onset"], source["offset"], source["doa"]["azimuth"],
+                             source["doa"]["elevation"], source["doa"]["distance"],
+                             float(source.get("snr_db", scene.get("snr", 0.0)))))
+        view = QtWidgets.QPlainTextEdit()
+        view.setReadOnly(True)
+        view.setPlainText("\n".join(lines))
+        view.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle("Пример " + scene["id"])
+        dialog.resize(840, 440)
+        layout = QtWidgets.QVBoxLayout(dialog)
+        layout.addWidget(view)
+        dialog.exec() if hasattr(dialog, "exec") else dialog.exec_()
+
     def _update_buttons(self):
         running = self.worker is not None and self.worker.isRunning()
         testing = self.test_worker is not None and self.test_worker.isRunning()
         opened = self.controller.is_open
+        has_plan = bool((self.controller.project.plan or {}).get("scenes")) if opened else False
         for btn in (self.btn_render_some, self.btn_render_all, self.btn_render_every):
-            btn.setEnabled(opened and not running)
-        self.btn_test.setEnabled(not testing)
-        self.btn_cancel.setEnabled(running)
+            btn.setEnabled(opened and has_plan and not running)
+        self.btn_test.setEnabled(not testing and not running)
+        self.btn_cancel.setEnabled(running or testing)
+        busy = running or testing
+        for widget in (self.engine_combo, self.rate_combo, self.spin_ir, self.spin_time_step,
+                       self.array_combo, self.spin_scale, self.btn_array, self.spin_segments,
+                       self.spin_gain, self.params_box, self.spin_count, self.btn_test):
+            widget.setEnabled(opened and not busy)
         if not running and not testing:
             if not opened:
                 self.progress_label.setText("Проект не открыт.")
-            elif not self._scenes():
-                self.progress_label.setText("Плана нет — соберите его во вкладке «Выборка».")
+            elif not has_plan:
+                self.progress_label.setText("План не собран — сначала соберите его во вкладке «Выборка».")
+            elif self.progress_label.text() in ("Заданий нет", "План не собран — сначала соберите его во вкладке «Выборка»."):
+                self.progress_label.setText("План готов: сцен {}.".format(len(self._scenes())))
 
     # ---------- рендер ----------
 
@@ -534,7 +731,7 @@ class SynthesisTab(QtWidgets.QWidget):
             return
         scenes = self._scenes(limit)
         if not scenes:
-            self.progress_label.setText("Сцен нет — сначала соберите план.")
+            self.progress_label.setText("Сцен нет — сначала соберите план во вкладке «Выборка».")
             return
         ident = engine_id or self.engine_combo.currentData()
         engine = _engine_by_id(ident)
@@ -544,21 +741,16 @@ class SynthesisTab(QtWidgets.QWidget):
             self.progress_label.setText("Движок недоступен: " + reason)
             self._engine_queue = []
             return
-        self.job_table.setRowCount(len(scenes))
-        for row, scene in enumerate(scenes):
-            for col, value in enumerate((scene["id"], "в очереди", ident)):
-                item = QtWidgets.QTableWidgetItem(value)
-                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-                self.job_table.setItem(row, col, item)
         self.progress_bar.setRange(0, len(scenes))
         self.progress_bar.setValue(0)
         self.progress_label.setText("{}: старт, сцен {}".format(ident, len(scenes)))
-        self.worker = RenderWorker(self.controller, ident, self._cfg(), scenes, parent=self)
+        self.worker = RenderWorker(self.controller, ident, self._cfg(ident), scenes, parent=self)
         self.worker.progress.connect(self._on_progress)
         self.worker.log.connect(lambda text: self.log_view.appendPlainText(text))
         self.worker.done_all.connect(self._on_done)
         self.worker.start()
         self._update_buttons()
+        self._notify_lock(True)
 
     def render_every_engine(self):
         from ..synth import registry
@@ -581,44 +773,57 @@ class SynthesisTab(QtWidgets.QWidget):
         self.test_worker.done.connect(self._on_test_done)
         self.test_worker.start()
         self._update_buttons()
+        self._notify_lock(True)
 
     def _on_test_done(self, summary):
         self.test_worker = None
         self.log_view.appendPlainText(summary)
         self.progress_label.setText(summary)
         self._update_buttons()
+        self._notify_lock(False)
 
-    def _on_progress(self, index, total, text):
-        self.progress_bar.setValue(index)
-        self.progress_label.setText(text)
-        if 0 <= index < self.job_table.rowCount():
-            self.job_table.setItem(index, 1, QtWidgets.QTableWidgetItem(
-                text.split(": ", 1)[-1]))
+    def _on_progress(self, index, total, text, ok):
+        self.progress_bar.setValue(index + (1 if ok else 0))
+        self.progress_label.setText("{}: {}/{}".format(text, min(index + 1, total), total))
+        if ok:
+            self._set_status(index, "✓", "#1a9850")
+        elif text.startswith("✗"):
+            self._set_status(index, "✗", "#c0392b")
+        else:
+            self._set_status(index, "…", "#8a6d00")
 
     def _on_done(self, results):
         from ..synth.render import rebuild_index
-        self.progress_bar.setValue(self.progress_bar.maximum())
-        summary = "{}: готово {}, ошибок {}".format(
-            results.get("engine", ""), results["ok"], len(results["errors"]))
+        self.worker = None
+        cancelled = bool(results.get("cancelled"))
+        if not cancelled:
+            self.progress_bar.setValue(self.progress_bar.maximum())
+        summary = "{}: готово {}, ошибок {}{}".format(
+            results.get("engine", ""), results["ok"], len(results["errors"]),
+            ", остановлено" if cancelled else "")
         self.progress_label.setText(summary)
         self.log_view.appendPlainText(summary)
-        self.worker = None
         try:
             rebuild_index(self.controller, 0.05, self._array_spec())
         except Exception as exc:
             self.log_view.appendPlainText("Индекс не пересобран: {}".format(exc))
+        self._reload_plan_table()
         self._reload_compare()
-        if self._engine_queue:
+        if self._engine_queue and not cancelled:
             next_id = self._engine_queue.pop(0)
             self.start(limit=self.spin_count.value(), engine_id=next_id)
             return
+        self._engine_queue = []
         self._update_buttons()
+        self._notify_lock(False)
         self.changed_callback()
 
     def cancel(self):
         self._engine_queue = []
         if self.worker is not None and self.worker.isRunning():
             self.worker.request_cancel()
+        if self.test_worker is not None and self.test_worker.isRunning():
+            self.test_worker.request_cancel()
 
     def open_folder(self):
         from ..synth.render import renders_dir
@@ -629,28 +834,33 @@ class SynthesisTab(QtWidgets.QWidget):
     # ---------- сравнение ----------
 
     def _rendered_engines(self, scene_id):
-        from ..synth.render import renders_dir
+        from ..synth.render import exports_dir
         if not self.controller.is_open or not scene_id:
             return []
-        base = renders_dir(self.controller)
+        base = exports_dir(self.controller) / "renders"
+        if not base.is_dir():
+            return []
         out = []
         for folder in sorted(p for p in base.iterdir() if p.is_dir()):
-            if (folder / (scene_id + "_mic1.wav")).is_file():
+            if any(folder.rglob(scene_id + ".wav")):
                 out.append(folder.name)
         return out
 
     def _reload_compare(self):
-        from ..synth.render import renders_dir
+        from ..synth.render import exports_dir
         current = self.compare_scene.currentData()
         self.compare_scene.blockSignals(True)
         self.compare_scene.clear()
         if self.controller.is_open:
-            base = renders_dir(self.controller)
+            base = exports_dir(self.controller) / "renders"
             found = set()
-            for folder in base.iterdir():
-                if folder.is_dir():
-                    for wav in folder.glob("*_mic1.wav"):
-                        found.add(wav.name[:-len("_mic1.wav")])
+            if base.is_dir():
+                for folder in base.iterdir():
+                    if folder.is_dir():
+                        for wav in folder.rglob("*.wav"):
+                            if wav.name.endswith("_mic1.wav"):
+                                continue
+                            found.add(wav.stem)
             for ident in sorted(found):
                 self.compare_scene.addItem(ident, ident)
         index = self.compare_scene.findData(current)
@@ -674,15 +884,29 @@ class SynthesisTab(QtWidgets.QWidget):
         self.compare_row.addStretch(1)
         self.compare_hint.setText(
             "Готовых движков для сцены: {}".format(len(engines)) if engines
-            else "Нет рендеров — нажмите «Рендерить всеми движками».")
+            else "Нет рендеров — нажмите «Рендерить … всеми движками».")
+
+    def _compare_path(self, engine_id, scene_id):
+        from ..synth.render import exports_dir
+        base = exports_dir(self.controller) / "renders" / str(engine_id)
+        if not base.is_dir():
+            return None
+        for split in ("train", "val", "test", ""):
+            folder = base / split if split else base
+            candidate = folder / (scene_id + ".wav")
+            if candidate.is_file():
+                return candidate
+        for path in sorted(base.rglob(scene_id + ".wav")):
+            if not path.name.endswith("_mic1.wav"):
+                return path
+        return None
 
     def _play_compare(self, engine_id):
-        from ..synth.render import renders_dir
         scene_id = self.compare_scene.currentData()
         if not scene_id:
             return
-        path = renders_dir(self.controller, engine_id) / (scene_id + "_mic1.wav")
-        if not path.is_file():
+        path = self._compare_path(engine_id, scene_id)
+        if path is None or not path.is_file():
             return
         player = getattr(self.window(), "player", None)
         if player is None:

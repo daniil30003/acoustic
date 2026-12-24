@@ -22,6 +22,7 @@ def read_declaration(module):
         "params": list(getattr(module, "PARAMS", []) or []),
         "create": create,
         "version": int(getattr(module, "CONTRACT_VERSION", 0) or 0),
+        "import_error": str(getattr(module, "IMPORT_ERROR", "") or ""),
     }
 
 

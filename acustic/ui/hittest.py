@@ -94,13 +94,21 @@ def press_action(mark_id, mode, shift, on_ruler, copy=False):
 
 
 def merge_span(marks, lane, onset, offset, ignore=None, tol=0.001):
-    """Объединение с фрагментами того же класса — призрак склейки."""
+    """Объединение с фрагментами того же класса — призрак склейки.
+
+    Повторяем проход до стабилизации, чтобы учесть цепочки пересечений.
+    """
     a, b, ids = float(onset), float(offset), set()
-    for mark in marks:
-        if mark.get("lane") != lane or mark["id"] == ignore:
-            continue
-        if mark["onset"] <= b + tol and mark["offset"] >= a - tol:
-            ids.add(mark["id"])
-            a = min(a, mark["onset"])
-            b = max(b, mark["offset"])
+    changed = True
+    while changed:
+        changed = False
+        for mark in marks:
+            if mark.get("lane") != lane or mark["id"] == ignore or mark["id"] in ids:
+                continue
+            if mark["onset"] <= b + tol and mark["offset"] >= a - tol:
+                ids.add(mark["id"])
+                new_a, new_b = min(a, mark["onset"]), max(b, mark["offset"])
+                if new_a != a or new_b != b:
+                    changed = True
+                a, b = new_a, new_b
     return a, b, ids

@@ -103,7 +103,7 @@ def main(argv=None):
                     engine.ir(room, path, mics, args.sr, dict(params))
                     online = time.perf_counter() - started
                     precompute = max(0.0, cold - warm)
-                    total = cold + args.trajectories * online
+                    total = precompute + args.trajectories * online
                     metrics = rir_metrics(single[0], args.sr, distance)
                     if reference is None:
                         reference = single[0]

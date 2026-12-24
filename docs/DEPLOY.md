@@ -12,16 +12,17 @@
     python check_env.py
     python run.py
 
-Системные пакеты, которые должны стоять на Astra (обычно уже есть в desktop-образе):
+В `requirements.txt` входят PySide6, numpy, pyqtgraph и pyroomacoustics (CPU).
+Для Linux-сборки pyroomacoustics может потребовать компилятор/колёса scipy.
+
+Системные пакеты для Astra (обычно уже есть в desktop-образе):
 
     python3, python3-pip, libgl1, libxcb-* , libxkbcommon0,
     библиотеки Qt Multimedia (ffmpeg поставляется вместе с колёсами PySide6)
 
-Если репозиторий PySide6 недоступен на целевой машине, поставьте PySide2:
-
-    pip install PySide2 numpy pyqtgraph
-
-Модуль acustic/qt.py переключится автоматически.
+PySide2 в коде поддержан как запасной вариант, но для Python 3.11/3.12
+готовых колёс может не быть — используйте Python версии, для которой PySide2
+доступен, либо ставьте PySide6.
 
 ## Вариант 2: офлайн-установка
 
@@ -42,23 +43,25 @@
     packaging/build_windows.bat      # Windows
     packaging/build_linux.sh         # Linux / Astra
 
-Результат: dist/acustic/ — папка с исполняемым файлом и библиотеками.
-Копируется на целевую машину целиком, Python не нужен.
+Результат: `dist/acustic/` — папка с исполняемым файлом и библиотеками.
+Копируется на целевую машину целиком, Python не нужен. В сборку включены
+`simulators/` (адаптеры движков) и `demo_assets/` (встроенный пример).
 Для Linux перенос возможен только на машину с теми же системными библиотеками
 (GL, xcb); для разных дистрибутивов используйте вариант 1 или 2.
 
-## GPU-плагин (опционально)
+## Движки
 
-Процессорные движки работают всегда. CUDA-бэкенды подключаются отдельно:
+- `ism_custom` — встроенный CPU-движок, работает всегда.
+- `pyroom` — pyroomacoustics (CPU), ставится из `requirements.txt`.
+- `gpurir` — опционально: нужен пакет gpuRIR и CUDA.
+- `ism_custom_gpu` — опционально: нужен cupy-cuda12x и CUDA.
 
-    pip install --no-index --find-links wheelhouse cupy-cuda12x gpurir
-    python -m reverb_bridge --port 8765
-
-После этого в реестре движков gpurir и ism_cupy станут доступны.
-Ядро приложения при этом не меняется.
+Недоступные движки видны в списке с причиной (нет зависимости/CUDA).
+Проверить движки без окна: `python tools/engines_report.py`.
+GPU-пакеты (cupy, gpuRIR) в репозиторий не входят и устанавливаются отдельно.
 
 ## Проверка после установки
 
     python check_env.py          # Python, Qt, numpy, pyqtgraph, звук
     python -m unittest discover -s tests -v
-    python run.py                # окно, создание проекта, рендер двух сцен
+    python run.py                # выбор проекта/демо-пример, затем работа в окне

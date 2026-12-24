@@ -52,12 +52,15 @@ class TestSharedClass(unittest.TestCase):
         self.assertEqual({r.name for r in members}, {"Dog", "Cat"})
         self.assertEqual(self.controller.project.unresolved_markings(), [])
 
-    def test_nested_class(self):
+    def test_groups_are_flat(self):
         self.controller.add_class("animals", "Animals")
-        self.controller.add_class("pets", "Pets", "animals")
+        self.controller.add_class("pets", "Pets")
         rep = self.controller.resolve_label("dog", "Dog", class_id="pets")
-        self.assertIn("pets", self.controller.project.descendants("animals"))
         self.assertEqual(rep.class_id, "pets")
+        self.assertIsNotNone(self.controller.project.find_class("animals"))
+        self.assertEqual(self.controller.project.representatives_of("animals"), [])
+        with self.assertRaises(TypeError):
+            self.controller.add_class("bad", "Bad", "animals")
 
     def test_alias_still_silent_after_class_assignment(self):
         self.controller.add_class("animals", "Animals")

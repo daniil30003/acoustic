@@ -15,7 +15,7 @@ def text(rel):
 
 class TestCleanup(unittest.TestCase):
     def test_no_emoji_in_sources(self):
-        dirs = ["acustic", "simulators", "scene", "tracing", "precomputation", "core"]
+        dirs = ["acustic", "simulators", "scene", "precomputation", "core", "ism_custom"]
         offenders = []
         for d in dirs:
             for p in (ROOT / d).rglob("*.py"):
@@ -48,8 +48,14 @@ class TestCleanup(unittest.TestCase):
     def test_dead_files_gone(self):
         for rel in ["acustic/worker.py", "acustic/synth/base.py", "acustic/synth/builtin.py",
                     "acustic/synth/gpu_stubs.py", "acustic/synth/ism_adapter.py",
-                    "acustic/synth/pra_adapter.py", "acustic/ui/synth_wavwrite.py"]:
+                    "acustic/synth/pra_adapter.py", "acustic/ui/synth_wavwrite.py",
+                    "precomputation/precomputer_batch.py", "audio/audio_builder.py",
+                    "audio/audio_loader.py", "tracing/online_tracer.py",
+                    "docs/comparison_results.txt", "tools/bench_report.json",
+                    "tools/bench_report.txt", "input/input.wav",
+                    "exports/bench/report.md"]:
             self.assertFalse((ROOT / rel).exists(), rel)
+        self.assertFalse((ROOT / ".fix_backups").exists(), ".fix_backups")
 
 
 if __name__ == "__main__":

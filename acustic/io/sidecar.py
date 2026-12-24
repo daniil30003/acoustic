@@ -1,19 +1,19 @@
 # -*- coding: utf-8 -*-
-"""
-Разметка рядом с WAV.
+"""Разметка рядом с WAV и импорт датасетных CSV.
 
-Рабочий файл: <имя записи>.txt, колонки через таб: onset, offset, representative, class.
-.txt выбран сознательно: Windows не отдаёт его Excel, а блокнот и Audacity читают.
-Источником импорта служит либо рабочий .txt, либо датасетный .csv (class,start,end и др.).
+Рабочий файл проекта лежит в <проект>/annotations/<id>__<stem>.csv.
+Источник импорта: рабочий CSV, затем датасетный .csv/.txt рядом с текущим WAV,
+затем рядом с исходным WAV (для скопированных в assets записей).
 Незнакомые метки не выдумывают классы: отметка сохраняется неразобранной.
 """
 
 import csv
 import io
+import math
 from pathlib import Path
 
 from ..model.schema import Marking, new_id
-from . import originals
+from . import originals, csvio
 
 SIDECAR_SUFFIX = ".txt"
 LEGACY_SUFFIX = ".csv"
@@ -42,19 +42,33 @@ def legacy_path(controller, recording):
     return _base(controller, recording).with_suffix(LEGACY_SUFFIX)
 
 
-def import_source_path(controller, recording):
-    """Рабочий CSV проекта важнее; затем датасетный .csv/.txt у источника (только чтение)."""
-    from . import annotations
-    work = annotations.annotation_path(controller, recording)
-    if work.is_file():
-        return work
+def _source_legacy_path(recording):
+    source = Path(getattr(recording, "source_path", "") or "")
+    if str(source) and source.is_file():
+        return source.with_suffix(LEGACY_SUFFIX)
+    return None
+
+
+def _external_source_path(controller, recording):
     legacy = legacy_path(controller, recording)
     if legacy.is_file():
         return legacy
+    source_legacy = _source_legacy_path(recording)
+    if source_legacy is not None and source_legacy.is_file():
+        return source_legacy
     txt = sidecar_path(controller, recording)
     if txt.is_file():
         return txt
     return None
+
+
+def import_source_path(controller, recording):
+    """Рабочий CSV проекта важнее; затем датасетный .csv/.txt у источника."""
+    from . import annotations
+    work = annotations.annotation_path(controller, recording)
+    if work.is_file():
+        return work
+    return _external_source_path(controller, recording)
 
 
 def _pick_key(header, keys):
@@ -66,9 +80,10 @@ def _pick_key(header, keys):
 
 def _to_float(value):
     try:
-        return float(str(value).replace(",", ".").strip())
+        number = float(str(value).replace(",", ".").strip())
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) else None
 
 
 def _sniff(text):
@@ -136,8 +151,11 @@ def import_rows(controller, recording, rows, source="import"):
     added = 0
     pending = {}
     for row in rows:
-        onset = max(0.0, float(row["onset"]))
+        onset = float(row["onset"])
         offset = float(row["offset"])
+        if not (math.isfinite(onset) and math.isfinite(offset)):
+            continue
+        onset = max(0.0, onset)
         if duration > 0:
             offset = min(offset, duration)
         if offset - onset < 0.01:
@@ -153,21 +171,22 @@ def import_rows(controller, recording, rows, source="import"):
 
 
 def import_sidecar(controller, recording, source="import"):
+    external = _external_source_path(controller, recording)
     path = import_source_path(controller, recording)
-    originals.ensure_snapshot(controller, recording,
-                              path if path is not None else legacy_path(controller, recording))
+    if external is not None and external.is_file():
+        originals.ensure_snapshot(controller, recording, external)
     if path is None:
         return 0
     try:
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
-    except OSError:
+        text = csvio.read_text(path)
+    except (OSError, csvio.CsvError):
         return 0
     rows = parse_rows(text)
     if not rows:
         return 0
     controller._push("Импорт разметки из файла")
     stats = import_rows(controller, recording, rows, source=source)
-    controller.save()
+    controller.touch()
     return stats["added"]
 
 
@@ -180,8 +199,8 @@ def render_text(controller, recording):
         rep = project.find_representative(mark.representative_id) if mark.representative_id else None
         cls = project.find_class(rep.class_id) if rep and rep.class_id else None
         writer.writerow([
-            "{:.3f}".format(mark.onset),
-            "{:.3f}".format(mark.offset),
+            "{:.4f}".format(mark.onset),
+            "{:.4f}".format(mark.offset),
             rep.name if rep else (mark.label or ""),
             cls.name if cls else "",
         ])
@@ -191,29 +210,6 @@ def render_text(controller, recording):
 def sync_all(controller):
     from . import annotations
     return annotations.save_all(controller)
-
-
-def _legacy_sync_all(controller):
-    if not controller.is_open:
-        return 0
-    written = 0
-    for recording in controller.project.recordings:
-        try:
-            path = sidecar_path(controller, recording)
-            has_marks = bool(controller.project.markings_of(recording.id))
-            if not has_marks and not path.is_file():
-                continue
-            originals.ensure_snapshot(controller, recording,
-                                      path if path.is_file() else legacy_path(controller, recording))
-            text = render_text(controller, recording)
-            if path.is_file() and path.read_text(encoding="utf-8-sig") == text:
-                continue
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8-sig", newline="")
-            written += 1
-        except OSError:
-            continue
-    return written
 
 
 def load_missing(controller):

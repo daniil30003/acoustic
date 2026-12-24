@@ -54,8 +54,12 @@ def main(argv=None):
 
     controller = ProjectController()
     window = MainWindow(controller, settings)
+    if not controller.is_open:
+        if not window.startup_choose_project():
+            window.deleteLater()
+            return 0
     window.show()
-    window.statusBar().showMessage("Готово. Qt: " + str(BACKEND), 5000)
+    window.statusBar().showMessage("Запуск. Qt: " + str(BACKEND), 5000)
 
     code = exec_app(app)
     app_settings.save(window.collect_settings())

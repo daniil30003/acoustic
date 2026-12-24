@@ -59,19 +59,40 @@ class TestAbs6Passthrough(unittest.TestCase):
 
 class TestAdapterSources(unittest.TestCase):
     def test_ism_adapters_accept_abs6(self):
-        for name in ("ism_custom_simulator.py", "ism_custom_gpu_simulator.py"):
-            text = (ROOT / "simulators" / name).read_text(encoding="utf-8")
-            self.assertIn('kwargs["abs6"]', text, name)
+        import importlib
+        import numpy as np
+        abs6 = [0.4, 0.4, 0.4, 0.4, 0.1, 0.8]
+        for name in ("ism_custom_simulator", "ism_custom_gpu_simulator"):
+            mod = importlib.import_module("simulators." + name)
+            kwargs = mod._kwargs({"abs6": abs6})
+            self.assertEqual(kwargs["abs6"], abs6, name)
+            self.assertTrue(all(isinstance(v, float) for v in kwargs["abs6"]))
 
     def test_gpurir_uses_abs6_for_beta(self):
-        text = (ROOT / "simulators" / "gpurir_simulator.py").read_text(encoding="utf-8")
-        self.assertIn("def _beta", text)
-        self.assertIn("beta=self._beta()", text)
+        import importlib
+        import numpy as np
+        from core.acoustic_simulator import RoomConfig, MicrophoneArray
+        mod = importlib.import_module("simulators.gpurir_simulator")
+        g = mod._Gpu(RoomConfig((4.0, 4.0, 3.0), 0.5),
+                     MicrophoneArray(np.zeros((1, 3), dtype=float)),
+                     [0.4, 0.4, 0.4, 0.4, 0.1, 0.8])
+        np.testing.assert_allclose(g._beta(), [0.6, 0.6, 0.6, 0.6, 0.9, 0.2])
 
     def test_pyroom_uses_wall_materials(self):
-        text = (ROOT / "simulators" / "pyroomacoustics_simulator.py").read_text(encoding="utf-8")
-        self.assertIn("WALL_KEYS", text)
-        self.assertIn("def _materials", text)
+        try:
+            import pyroomacoustics as pra
+        except Exception as exc:
+            self.skipTest("pyroomacoustics недоступен: {}".format(exc))
+        import importlib
+        mod = importlib.import_module("simulators.pyroomacoustics_simulator")
+        single = mod._materials(0.2, None)
+        self.assertAlmostEqual(float(single.energy_absorption["coeffs"][0]), 0.2, places=6)
+        vals = [0.4, 0.4, 0.4, 0.4, 0.1, 0.8]
+        per_wall = mod._materials(0.2, vals)
+        self.assertEqual(tuple(per_wall.keys()), mod.WALL_KEYS)
+        for key, expected in zip(mod.WALL_KEYS, vals):
+            self.assertAlmostEqual(
+                float(per_wall[key].energy_absorption["coeffs"][0]), expected, places=6)
 
 
 if __name__ == "__main__":

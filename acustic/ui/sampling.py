@@ -1,15 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Вкладка «Выборка»: план, комнаты, источник, фон, разбиение."""
+"""Вкладка «Выборка»: комнаты, источник, фон, разбиение, смеси групп."""
 
 import uuid
 
 from ..qt import QtWidgets, QtGui, Qt, QtCore, Signal, exec_dialog
-from ..model.schema import Scenario
+from ..model.schema import Scenario, MOTION_KINDS, normalize_motion
 from ..sampling.plan import (build_plan, build_rooms, max_instances_for_budget,
-                             max_per_class_for_scenes, usable_representatives)
+                             max_per_class_for_scenes, usable_representatives,
+                             scenario_label, scenario_combos_count)
 from ..sampling.coverage import coverage_text
 
-MOTIONS = [("static", "неподвижно"), ("linear", "прямолинейно"), ("walk", "криволинейно")]
+MOTIONS = [("static", "Стоячее"), ("linear", "Прямолинейное"), ("curved", "Криволинейное")]
 SPLIT_COLORS = {"train": "accent", "val": "warning", "test": "success"}
 
 
@@ -18,14 +19,13 @@ def _exec(menu):
 
 
 class SplitBar(QtWidgets.QWidget):
-    """Одна полоса, два ползунка: обучение | проверка | экзамен."""
+    """Полоса долей обучения / проверки / экзамена с перетаскиваемыми границами."""
 
     changed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._train, self._val, self._test = 0.7, 0.15, 0.15
-        self._val_on = True
         self._drag = None
         self.setMinimumWidth(240)
         self.setFixedHeight(44)
@@ -33,28 +33,45 @@ class SplitBar(QtWidgets.QWidget):
         self.setCursor(Qt.PointingHandCursor)
 
     def set_values(self, train, val, test):
+        train = max(0.0, float(train))
+        val = max(0.0, float(val))
+        test = max(0.0, float(test))
         total = max(1e-6, train + val + test)
         self._train, self._val, self._test = train / total, val / total, test / total
-        self._val_on = self._val > 0.001
         self.update()
+
+    def set_share(self, key, value):
+        """Задаёт долю одной части (0..1), перераспределяя остаток между двумя другими."""
+        value = min(1.0, max(0.0, float(value)))
+        values = self.values()
+        others = [k for k in ("train", "val", "test") if k != key]
+        rest = 1.0 - value
+        other_sum = sum(values[k] for k in others)
+        if other_sum <= 1e-9:
+            for k in others:
+                values[k] = rest / 2.0
+        else:
+            for k in others:
+                values[k] = values[k] / other_sum * rest
+        values[key] = value
+        self.set_values(values["train"], values["val"], values["test"])
+        self.changed.emit()
 
     def values(self):
         return {"train": self._train, "val": self._val, "test": self._test}
 
     def set_val_enabled(self, on):
-        if on and not self._val_on:
+        if on and self._val <= 0.001 and self._test > 0.001:
             half = self._test / 2.0
             self._val, self._test = half, self._test - half
-            self._val_on = True
-        elif not on and self._val_on:
+        elif not on and self._val > 0.0:
             self._test += self._val
             self._val = 0.0
-            self._val_on = False
         self.update()
         self.changed.emit()
 
     def val_enabled(self):
-        return self._val_on
+        return self._val > 0.001
 
     def _x(self, fraction):
         return int(fraction * max(1, self.width() - 1))
@@ -64,7 +81,7 @@ class SplitBar(QtWidgets.QWidget):
 
     def _handles(self):
         out = [("train", self._train)]
-        if self._val_on:
+        if self._val > 0.001:
             out.append(("val", self._train + self._val))
         return out
 
@@ -85,7 +102,7 @@ class SplitBar(QtWidgets.QWidget):
         x = event.position().x() if hasattr(event, "position") else event.pos().x()
         f = self._frac(x)
         if self._drag == "train":
-            if self._val_on:
+            if self._val > 0.001:
                 self._train = min(f, 1.0 - self._test - 0.02)
                 self._train = max(0.02, self._train)
                 self._val = max(0.0, 1.0 - self._train - self._test)
@@ -139,21 +156,30 @@ class SplitBar(QtWidgets.QWidget):
 class ScenarioDialog(QtWidgets.QDialog):
     def __init__(self, project, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Новая смесь")
-        self.resize(440, 260)
+        self.project = project
+        self.setWindowTitle("Новая смесь групп")
+        self.resize(440, 240)
         layout = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
-        entries = ([("Группа: " + c.name, c.id) for c in project.classes]
-                   + [("Класс: " + r.name, r.id) for r in project.representatives])
+        entries = [("Группа: " + c.name, c.id) for c in project.classes]
         self.combos = []
-        for index, title in enumerate(("Первый звук:", "Второй звук:", "Третий звук:")):
+        allow_triples = bool(getattr(project.sampling, "allow_triples", False))
+        max_poly = max(1, min(int(getattr(project.sampling, "max_polyphony", 2) or 2),
+                              3 if allow_triples else 2))
+        self.max_poly = max_poly
+        labels = ("Первая группа:", "Вторая группа:", "Третья группа:")
+        for index, title in enumerate(labels):
             combo = QtWidgets.QComboBox()
             if index:
-                combo.addItem("(не нужен)", "")
+                combo.addItem("(не нужна)", "")
             for label, ident in entries:
                 combo.addItem(label, ident)
             form.addRow(title, combo)
             self.combos.append(combo)
+        if not entries:
+            hint = QtWidgets.QLabel("Сначала создайте группы в разделе «Классы».")
+            hint.setWordWrap(True)
+            layout.addWidget(hint)
         self.mass_spin = QtWidgets.QDoubleSpinBox()
         self.mass_spin.setRange(0.0, 10.0)
         self.mass_spin.setDecimals(1)
@@ -171,8 +197,9 @@ class ScenarioDialog(QtWidgets.QDialog):
         buttons.accepted.connect(self._validate)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-        for combo in self.combos:
+        for index, combo in enumerate(self.combos):
             combo.currentIndexChanged.connect(self._sync_overlap)
+            combo.setEnabled(index < max_poly)
         self._sync_overlap()
 
     def _chosen(self):
@@ -191,7 +218,12 @@ class ScenarioDialog(QtWidgets.QDialog):
     def _validate(self):
         chosen = self._chosen()
         if not chosen:
-            QtWidgets.QMessageBox.warning(self, "Ошибка", "Выберите хотя бы один класс или группу")
+            QtWidgets.QMessageBox.warning(self, "Ошибка", "Выберите хотя бы одну группу")
+            return
+        if len(chosen) > self.max_poly:
+            QtWidgets.QMessageBox.warning(
+                self, "Ошибка",
+                "В смеси может быть не больше {} групп(ы).".format(self.max_poly))
             return
         self.accept()
 
@@ -207,6 +239,7 @@ class SamplingTab(QtWidgets.QWidget):
         self.controller = controller
         self.changed_callback = changed_callback
         self._loading = False
+        self._syncing_split = False
         self._build_ui()
         self.refresh()
 
@@ -251,8 +284,8 @@ class SamplingTab(QtWidgets.QWidget):
         left = QtWidgets.QScrollArea()
         left.setWidgetResizable(True)
         left.setFrameShape(QtWidgets.QFrame.NoFrame)
-        left.setMinimumWidth(330)
-        left.setMaximumWidth(620)
+        left.setMinimumWidth(350)
+        left.setMaximumWidth(640)
         left.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         panel = QtWidgets.QWidget()
         form = QtWidgets.QVBoxLayout(panel)
@@ -273,8 +306,8 @@ class SamplingTab(QtWidgets.QWidget):
         self.spin_fill = self._percent(10, 100)
         plan.addRow("Примеров:", self.spin_budget)
         plan.addRow("Seed:", self.spin_seed)
-        plan.addRow("Длительность, с:", self.spin_duration)
-        plan.addRow("Занятость:", self.spin_fill)
+        plan.addRow("Длительность сцены, с:", self.spin_duration)
+        plan.addRow("Занятость сцены:", self.spin_fill)
 
         rooms = group("Комнаты")
         self.spin_rooms = self._int(1, 400, 1)
@@ -301,15 +334,15 @@ class SamplingTab(QtWidgets.QWidget):
         rooms.addRow("Пол отражает:", self._pair(self.spin_f0, self.spin_f1))
         rooms.addRow("Потолок отражает:", self._pair(self.spin_c0, self.spin_c1))
 
-        source = group("Источник")
+        source = group("Источник относительно микрофонного массива")
         self.spin_d0 = self._float(0.3, 20.0, 0.1, 1)
         self.spin_d1 = self._float(0.3, 30.0, 0.1, 1)
         self.spin_h0 = self._float(-5.0, 5.0, 0.1, 1)
         self.spin_h1 = self._float(-5.0, 5.0, 0.1, 1)
         self.spin_speed = self._float(0.0, 5.0, 0.1, 1)
         self.spin_step = self._float(0.01, 1.0, 0.01, 2)
-        source.addRow("Расстояние до сетки, м:", self._pair(self.spin_d0, self.spin_d1))
-        source.addRow("Высота от сетки, м:", self._pair(self.spin_h0, self.spin_h1))
+        source.addRow("Расстояние до массива, м:", self._pair(self.spin_d0, self.spin_d1))
+        source.addRow("Высота относительно массива, м:", self._pair(self.spin_h0, self.spin_h1))
         self.motion_checks = {}
         motion_row = QtWidgets.QHBoxLayout()
         for key, label in MOTIONS:
@@ -320,25 +353,38 @@ class SamplingTab(QtWidgets.QWidget):
         box = QtWidgets.QWidget()
         box.setLayout(motion_row)
         source.addRow("Движение:", box)
-        source.addRow("Скорость, м/с:", self.spin_speed)
-        source.addRow("Шаг позиции, с:", self.spin_step)
+        source.addRow("Скорость движения, м/с:", self.spin_speed)
+        source.addRow("Шаг траектории, с:", self.spin_step)
 
-        noise = group("Фон")
+        noise = group("Фон и сигнал/шум")
         self.spin_s0 = self._float(-20.0, 40.0, 1.0, 0)
         self.spin_s1 = self._float(-20.0, 60.0, 1.0, 0)
-        noise.addRow("Сигнал/шум, дБ:", self._pair(self.spin_s0, self.spin_s1))
+        noise.addRow("Сигнал/шум источника, дБ:", self._pair(self.spin_s0, self.spin_s1))
 
         split = group("Разбиение")
         self.split_bar = SplitBar()
         split.addRow(self.split_bar)
-        self.check_val = QtWidgets.QCheckBox("Проверка (забирает половину экзамена)")
-        split.addRow(self.check_val)
+        self.split_spins = {}
+        split_row = QtWidgets.QHBoxLayout()
+        for key, title in (("train", "Обучение"), ("val", "Проверка"), ("test", "Экзамен")):
+            spin = QtWidgets.QSpinBox()
+            spin.setRange(0, 100)
+            spin.setSuffix(" %")
+            spin.setMinimumWidth(82)
+            spin.setToolTip(title + ": доля сцен/классов этой части")
+            spin.valueChanged.connect(lambda value, k=key: self._on_split_spin_changed(k, value))
+            self.split_spins[key] = spin
+            split_row.addWidget(QtWidgets.QLabel(title))
+            split_row.addWidget(spin)
+        wrap = QtWidgets.QWidget()
+        wrap.setLayout(split_row)
+        split.addRow("Доли частей:", wrap)
         self.check_exam = QtWidgets.QCheckBox("Экзамен в новых условиях")
         split.addRow(self.check_exam)
         self.spin_exam_rooms = self._percent(5, 50)
         self.spin_exam_sectors = self._percent(5, 50)
-        split.addRow("Комнат только экзамену:", self.spin_exam_rooms)
-        split.addRow("Направлений только экзамену:", self.spin_exam_sectors)
+        split.addRow("Комнат только для экзамена:", self.spin_exam_rooms)
+        split.addRow("Направлений только для экзамена:", self.spin_exam_sectors)
 
         actions = QtWidgets.QVBoxLayout()
         self.btn_plan = QtWidgets.QPushButton("Собрать план")
@@ -359,8 +405,8 @@ class SamplingTab(QtWidgets.QWidget):
         self.scenario_table = QtWidgets.QTableWidget()
         self.scenario_table.setColumnCount(6)
         self.scenario_table.setHorizontalHeaderLabels(
-            ["Смесь", "Вес", "Доля, %", "Наложение, %", "Комбинаций", "Покрыто"])
-        self.scenario_table.setMaximumHeight(230)
+            ["Смесь групп", "Вес", "Доля, %", "Наложение, %", "Комбинаций", "Покрыто"])
+        self.scenario_table.setMaximumHeight(260)
         self.scenario_table.horizontalHeader().setStretchLastSection(True)
         right.addWidget(self.scenario_table)
 
@@ -379,23 +425,14 @@ class SamplingTab(QtWidgets.QWidget):
         self.coverage_view = QtWidgets.QPlainTextEdit()
         self.coverage_view.setReadOnly(True)
         self.coverage_view.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
-        self.coverage_view.setMaximumHeight(220)
-        right.addWidget(self.coverage_view)
-
-        self.plan_table = QtWidgets.QTableWidget()
-        self.plan_table.setColumnCount(9)
-        self.plan_table.setHorizontalHeaderLabels(
-            ["Пример", "Смесь", "Часть", "Комната, м", "Эхо, с", "Движение",
-             "Звуков", "Сигнал/шум, дБ", "Новые условия"])
-        self.plan_table.horizontalHeader().setStretchLastSection(True)
-        right.addWidget(self.plan_table, 1)
+        right.addWidget(self.coverage_view, 1)
 
         right_wrap = QtWidgets.QWidget()
         right_wrap.setLayout(right)
         splitter.addWidget(right_wrap)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([400, 900])
+        splitter.setSizes([420, 880])
 
         self.btn_plan.clicked.connect(self.build)
         self.btn_clear.clicked.connect(self.clear)
@@ -403,9 +440,7 @@ class SamplingTab(QtWidgets.QWidget):
         self.btn_scn_del.clicked.connect(self.delete_scenario)
         self.btn_scn_balance.clicked.connect(self.balance)
         self.btn_scn_regen.clicked.connect(self.regenerate)
-        self.plan_table.itemDoubleClicked.connect(self._on_plan_double_click)
-        self.split_bar.changed.connect(self._on_param_changed)
-        self.check_val.toggled.connect(self._on_val_toggled)
+        self.split_bar.changed.connect(self._on_split_bar_changed)
         self.check_exam.toggled.connect(self._on_param_changed)
         self.check_triples.toggled.connect(self._on_param_changed)
         for spin in (self.spin_budget, self.spin_seed, self.spin_duration, self.spin_fill,
@@ -465,8 +500,9 @@ class SamplingTab(QtWidgets.QWidget):
         self.spin_f1.setValue(int(round(float(getattr(room, "floor_reflect_max", 0.95)) * 100)))
         self.spin_c0.setValue(int(round(float(getattr(room, "ceiling_reflect_min", 0.40)) * 100)))
         self.spin_c1.setValue(int(round(float(getattr(room, "ceiling_reflect_max", 0.70)) * 100)))
+        motions = {normalize_motion(m) for m in (room.motions or list(MOTION_KINDS))}
         for key, check in self.motion_checks.items():
-            check.setChecked(key in room.motions)
+            check.setChecked(key in motions)
         self.spin_d0.setValue(float(sp.distance_min))
         self.spin_d1.setValue(float(sp.distance_max))
         self.spin_h0.setValue(float(getattr(sp, "height_min", -0.6)))
@@ -481,12 +517,30 @@ class SamplingTab(QtWidgets.QWidget):
         self.check_triples.setChecked(bool(getattr(sp, "allow_triples", False)))
         self.split_bar.set_values(float(sp.split_train), float(sp.split_val),
                                   float(getattr(sp, "split_test", 0.15)))
-        self.check_val.setChecked(self.split_bar.val_enabled())
+        self._sync_split_spins()
+
+    def _sync_split_spins(self):
+        values = self.split_bar.values()
+        self._syncing_split = True
+        try:
+            for key, spin in self.split_spins.items():
+                spin.setValue(int(round(values.get(key, 0.0) * 100)))
+        finally:
+            self._syncing_split = False
+
+    def _on_split_bar_changed(self):
+        self._sync_split_spins()
+        self._on_param_changed()
+
+    def _on_split_spin_changed(self, key, value):
+        if self._loading or self._syncing_split or not self.controller.is_open:
+            return
+        self.split_bar.set_share(key, value / 100.0)
 
     def _name(self, ident):
         project = self.controller.project
-        node = project.find_class(ident) or project.find_representative(ident)
-        return node.name if node else ident
+        node = project.find_class(ident)
+        return node.name if node is not None else str(ident)
 
     def _reload_scenarios(self):
         self.scenario_table.setRowCount(0)
@@ -497,8 +551,7 @@ class SamplingTab(QtWidgets.QWidget):
         pairs = (project.coverage or {}).get("pairs", {})
         self.scenario_table.setRowCount(len(project.scenarios))
         for row, scenario in enumerate(project.scenarios):
-            label = QtWidgets.QTableWidgetItem(
-                " + ".join(self._name(c) for c in scenario.classes))
+            label = QtWidgets.QTableWidgetItem(scenario_label(project, scenario))
             label.setFlags(label.flags() & ~Qt.ItemIsEditable)
             label.setData(Qt.UserRole, scenario.id)
             self.scenario_table.setItem(row, 0, label)
@@ -531,12 +584,7 @@ class SamplingTab(QtWidgets.QWidget):
                 dash.setFlags(dash.flags() & ~Qt.ItemIsEditable)
                 self.scenario_table.setItem(row, 3, dash)
 
-            pools = [usable_representatives(project, c) for c in scenario.classes]
-            combos = 1
-            for pool in pools:
-                combos *= len(pool)
-            if not pools:
-                combos = 0
+            combos = scenario_combos_count(project, scenario)
             item = QtWidgets.QTableWidgetItem(str(combos))
             item.setFlags(item.flags() & ~Qt.ItemIsEditable)
             self.scenario_table.setItem(row, 4, item)
@@ -552,60 +600,60 @@ class SamplingTab(QtWidgets.QWidget):
         if not self.controller.is_open:
             self.warn_label.setText("Проект не открыт.")
             self.coverage_view.setPlainText("")
-            self.plan_table.setRowCount(0)
             self.rooms_hint.setText("")
+            self.btn_plan.setEnabled(False)
+            self.btn_clear.setEnabled(False)
             return
         project = self.controller.project
         rooms = build_rooms(project.room, int(project.sampling.seed))
         per_room = max(1, int(project.sampling.budget) // max(1, len(rooms)))
         self.rooms_hint.setText("≈ {} сцен на комнату".format(per_room))
 
+        has_plan = bool((project.plan or {}).get("scenes"))
+        has_scenarios = any(s.mass > 0 and s.classes for s in project.scenarios)
+        self.btn_plan.setEnabled(has_scenarios)
+        self.btn_plan.setToolTip("" if has_scenarios else
+                                 "Сначала добавьте хотя бы одну смесь групп")
+        self.btn_clear.setEnabled(has_plan)
+
         parts = []
+        if not has_scenarios:
+            parts.append("Смесей нет — добавьте хотя бы одну смесь групп, затем соберите план.")
+        ungrouped = [r for r in project.representatives if not r.class_id]
+        if ungrouped:
+            parts.append("Без группы (не участвуют в выборке): {}.".format(
+                ", ".join(r.name for r in ungrouped[:8])))
         unmarked = [r for r in project.representatives
-                    if r.id not in project.representative_ids_with_markings()]
+                    if r.class_id and r.id not in project.representative_ids_with_markings()]
         if unmarked:
             parts.append("Без разметки: {}.".format(", ".join(r.name for r in unmarked[:8])))
         unresolved = len(project.unresolved_markings())
         if unresolved:
             parts.append("Неразобранных меток: {}.".format(unresolved))
         tight = []
-        mass_total = sum(s.mass for s in project.scenarios) or 1.0
+        mass_total = sum(s.mass for s in project.scenarios
+                         if s.mass > 0 and all(usable_representatives(project, c)
+                                               for c in s.classes)) or 1.0
         for scenario in project.scenarios:
-            if scenario.mass <= 0:
+            if scenario.mass <= 0 or not scenario.classes:
+                continue
+            if not all(usable_representatives(project, c) for c in scenario.classes):
                 continue
             allowed = int(round(project.sampling.budget * scenario.mass / mass_total))
             limit = max_per_class_for_scenes(allowed, len(scenario.classes))
             if limit <= 0:
                 continue
             if any(len(usable_representatives(project, c)) > limit for c in scenario.classes):
-                tight.append("{} (до {} на класс)".format(
-                    " + ".join(self._name(c) for c in scenario.classes), limit))
+                tight.append("{} (до {} на группу)".format(
+                    scenario_label(project, scenario), limit))
         if tight:
             parts.append("Для полного покрытия добавьте примеров: {}.".format("; ".join(tight[:3])))
         self.warn_label.setText(" ".join(parts) if parts else
-                                "Комнат: {}. Примеров на класс для полного покрытия пар: {}.".format(
+                                "Комнат: {}. Примеров на группу для полного покрытия пар: {}.".format(
                                     len(rooms),
                                     max_instances_for_budget(project.sampling.budget,
                                                              len(project.leaf_classes()))))
         self.coverage_view.setPlainText(coverage_text(project.coverage))
-
-        scenes = (project.plan or {}).get("scenes", [])
-        names = {"train": "обучение", "val": "проверка", "test": "экзамен"}
-        self.plan_table.setRowCount(min(len(scenes), 300))
-        for row, scene in enumerate(scenes[:300]):
-            values = [scene["id"], " + ".join(self._name(c) for c in scene["classes"]),
-                      names.get(scene.get("split", "train"), scene.get("split", "")),
-                      "{:.1f} x {:.1f} x {:.1f}".format(*scene["room"]["dims"]),
-                      "{:.2f}".format(scene["room"].get("t60", 0.0)), scene["room"]["motion"],
-                      str(len(scene["sources"])), "{:.0f}".format(scene["snr"]),
-                      "да" if scene["room"].get("held_out") else "нет"]
-            for col, value in enumerate(values):
-                item = QtWidgets.QTableWidgetItem(value)
-                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-                if col == 0:
-                    item.setData(Qt.UserRole, scene["id"])
-                self.plan_table.setItem(row, col, item)
-        self.plan_table.resizeColumnsToContents()
 
     def _on_val_toggled(self, checked):
         if self._loading:
@@ -634,6 +682,7 @@ class SamplingTab(QtWidgets.QWidget):
         room.floor_reflect_min, room.floor_reflect_max = min(f0, f1), max(f0, f1)
         c0, c1 = self.spin_c0.value() / 100.0, self.spin_c1.value() / 100.0
         room.ceiling_reflect_min, room.ceiling_reflect_max = min(c0, c1), max(c0, c1)
+        room.use_t60 = False
         sp.distance_min = min(float(self.spin_d0.value()), float(self.spin_d1.value()) - 0.2)
         sp.distance_max = float(self.spin_d1.value())
         h0, h1 = float(self.spin_h0.value()), float(self.spin_h1.value())
@@ -646,6 +695,7 @@ class SamplingTab(QtWidgets.QWidget):
         sp.test_room_share = self.spin_exam_rooms.value() / 100.0
         sp.test_sector_share = self.spin_exam_sectors.value() / 100.0
         sp.allow_triples = self.check_triples.isChecked()
+        sp.max_polyphony = 3 if sp.allow_triples else 2
         values = self.split_bar.values()
         sp.split_train, sp.split_val, sp.split_test = values["train"], values["val"], values["test"]
         self.controller.touch()
@@ -659,8 +709,9 @@ class SamplingTab(QtWidgets.QWidget):
         if not enabled:
             enabled = ["static"]
             self.motion_checks["static"].setChecked(True)
-        self.controller.project.room.motions = enabled
+        self.controller.project.room.motions = [normalize_motion(m) for m in enabled]
         self.controller.touch()
+        self._reload_scenarios()
         self._reload_dynamic()
 
     def _on_mass_changed(self, scenario_id, value):
@@ -682,20 +733,32 @@ class SamplingTab(QtWidgets.QWidget):
             return
         scenario.overlap = value / 100.0
         self.controller.touch()
+        self._reload_scenarios()
+        self._reload_dynamic()
 
     def build(self):
         if not self.controller.is_open:
             return
-        if not self.controller.project.representatives:
+        project = self.controller.project
+        if not project.representatives:
             QtWidgets.QMessageBox.warning(self, "Нет данных", "Добавьте классы и разметку.")
             return
+        if not any(s.mass > 0 and s.classes for s in project.scenarios):
+            QtWidgets.QMessageBox.warning(
+                self, "Нет смесей",
+                "Сначала добавьте хотя бы одну смесь групп: без смесей план собрать нельзя.")
+            return
         try:
-            result = build_plan(self.controller.project)
+            result = build_plan(project)
         except Exception as exc:
             QtWidgets.QMessageBox.critical(self, "Ошибка сборки плана", str(exc))
             return
-        self.controller.project.plan = result
-        self.controller.project.coverage = result["coverage"]
+        if not result.get("scenes"):
+            QtWidgets.QMessageBox.warning(
+                self, "План пуст",
+                "Не удалось построить ни одной сцены. Проверьте смеси, разметку и доли частей.")
+        project.plan = result
+        project.coverage = result["coverage"]
         self.controller.save()
         self._reload_scenarios()
         self._reload_dynamic()
@@ -709,24 +772,31 @@ class SamplingTab(QtWidgets.QWidget):
         self.controller.save()
         self._reload_scenarios()
         self._reload_dynamic()
+        self.changed_callback()
 
     def add_scenario(self):
         if not self.controller.is_open:
             return
-        dialog = ScenarioDialog(self.controller.project, self)
+        project = self.controller.project
+        if not project.classes:
+            QtWidgets.QMessageBox.warning(self, "Нет групп",
+                                          "Сначала создайте группы в разделе «Классы».")
+            return
+        dialog = ScenarioDialog(project, self)
         if exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
             return
         values = dialog.values()
-        key = "+".join(values["classes"])
-        if any("+".join(s.classes) == key for s in self.controller.project.scenarios):
+        key = tuple(sorted(values["classes"]))
+        if any(tuple(sorted(s.classes)) == key for s in project.scenarios):
             QtWidgets.QMessageBox.warning(self, "Уже есть", "Такая смесь уже существует.")
             return
-        scenario = Scenario("s_" + uuid.uuid4().hex[:6], values["classes"], values["mass"])
-        scenario.overlap = values["overlap"]
-        self.controller.project.scenarios.append(scenario)
+        scenario = Scenario("s_" + uuid.uuid4().hex[:6], list(values["classes"]),
+                            values["mass"], values["overlap"])
+        project.scenarios.append(scenario)
         self.controller.touch()
         self._reload_scenarios()
         self._reload_dynamic()
+        self.changed_callback()
 
     def delete_scenario(self):
         row = self.scenario_table.currentRow()
@@ -741,6 +811,7 @@ class SamplingTab(QtWidgets.QWidget):
         self.controller.touch()
         self._reload_scenarios()
         self._reload_dynamic()
+        self.changed_callback()
 
     def balance(self):
         if not self.controller.is_open:
@@ -750,21 +821,22 @@ class SamplingTab(QtWidgets.QWidget):
         self.controller.touch()
         self._reload_scenarios()
         self._reload_dynamic()
+        self.changed_callback()
 
     def regenerate(self):
         if not self.controller.is_open:
             return
         project = self.controller.project
-        old = {"+".join(s.classes): s for s in project.scenarios}
+        old = {tuple(sorted(s.classes)): s for s in project.scenarios}
         groups = [c.id for c in project.classes]
 
         def make(classes, mass):
-            key = "+".join(classes)
+            key = tuple(sorted(classes))
             previous = old.get(key)
-            scenario = Scenario("s_" + uuid.uuid4().hex[:6], classes,
-                                previous.mass if previous else mass)
-            scenario.overlap = (previous.overlap if previous
-                                else (0.5 if len(classes) >= 2 else 0.0))
+            scenario = Scenario("s_" + uuid.uuid4().hex[:6], list(classes),
+                                previous.mass if previous else mass,
+                                previous.overlap if previous else
+                                (0.5 if len(classes) >= 2 else 0.0))
             return scenario
 
         rebuilt = [make([cid], 1.0) for cid in groups]
@@ -780,37 +852,4 @@ class SamplingTab(QtWidgets.QWidget):
         self.controller.touch()
         self._reload_scenarios()
         self._reload_dynamic()
-
-    def _on_plan_double_click(self, item):
-        scene_id = self.plan_table.item(item.row(), 0).data(Qt.UserRole)
-        scenes = (self.controller.project.plan or {}).get("scenes", [])
-        scene = next((s for s in scenes if s["id"] == scene_id), None)
-        if scene is None:
-            return
-        names = {"train": "обучение", "val": "проверка", "test": "экзамен"}
-        lines = [
-            "Пример: {}   часть: {}".format(scene["id"], names.get(scene.get("split"), "")),
-            "Комната: {} м, эхо {:.2f} с".format(
-                " x ".join("{:.2f}".format(v) for v in scene["room"]["dims"]),
-                scene["room"].get("t60", 0.0)),
-            "Поглощение [x0,x1,y0,y1,пол,потолок]: {}".format(
-                scene["room"].get("abs6", [])),
-            "Движение: {}   сигнал/шум: {:.0f} дБ".format(scene["room"]["motion"], scene["snr"]),
-            "", "Звуки:",
-        ]
-        for source in scene["sources"]:
-            rep = self.controller.project.find_representative(source["representative_id"])
-            lines.append("  {}  {:.2f} → {:.2f} с  азимут {:.0f}°  угол {:.0f}°  {:.2f} м".format(
-                rep.name if rep else source["representative_id"],
-                source["onset"], source["offset"], source["doa"]["azimuth"],
-                source["doa"]["elevation"], source["doa"]["distance"]))
-        view = QtWidgets.QPlainTextEdit()
-        view.setReadOnly(True)
-        view.setPlainText("\n".join(lines))
-        view.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
-        dialog = QtWidgets.QDialog(self)
-        dialog.setWindowTitle("Пример " + scene["id"])
-        dialog.resize(840, 440)
-        layout = QtWidgets.QVBoxLayout(dialog)
-        layout.addWidget(view)
-        exec_dialog(dialog)
+        self.changed_callback()

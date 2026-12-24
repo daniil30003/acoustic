@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 """Контроллер проекта: данные, сохранение, CSV, CRUD, отмена."""
 
-import re
+import copy
+import math
 import shutil
 from pathlib import Path
 
 from . import json_store
 from .schema import (Project, demo_project, ClassNode, Representative, Recording,
-                     Marking, Collection, new_id, MARKING_SOURCES)
+                     Marking, Collection, Scenario, new_id, MARKING_SOURCES)
 from ..io import csvio, validate, sidecar, originals
 from ..audio.wavinfo import read_wav_info
 
@@ -97,6 +98,8 @@ class ProjectController:
         label, snap = self._undo.pop()
         self._redo.append((label, self._snapshot()))
         self._restore(snap)
+        self.project.plan = {}
+        self.project.coverage = {}
         self.save()
         return label
 
@@ -106,6 +109,8 @@ class ProjectController:
         label, snap = self._redo.pop()
         self._undo.append((label, self._snapshot()))
         self._restore(snap)
+        self.project.plan = {}
+        self.project.coverage = {}
         self.save()
         return label
 
@@ -194,58 +199,55 @@ class ProjectController:
             self.project.classes.append(node)
         return node
 
-    def add_class(self, class_id, name, parent="", aliases=""):
+    def add_class(self, class_id, name, *, aliases=""):
         self._require_open()
         class_id = class_id.strip()
         name = name.strip()
         if not class_id or not name:
-            raise ValueError("ID и название класса не могут быть пустыми")
+            raise ValueError("ID и название группы не могут быть пустыми")
         if self.project.find_class(class_id) is not None:
-            raise ValueError("Класс с таким ID уже существует: " + class_id)
-        if parent and self.project.find_class(parent) is None:
-            raise ValueError("Родительский класс не найден: " + parent)
-        self._push("Добавление класса")
-        self.project.classes.append(ClassNode(class_id, name, parent, aliases))
+            raise ValueError("Группа с таким ID уже существует: " + class_id)
+        self._push("Добавление группы")
+        self.project.classes.append(ClassNode(class_id, name, aliases))
         self.touch()
         return class_id
 
-    def update_class(self, class_id, name=None, parent=None, aliases=None):
+    def update_class(self, class_id, name=None, aliases=None):
         self._require_open()
         node = self.project.find_class(class_id)
         if node is None:
-            raise ValueError("Класс не найден: " + class_id)
-        self._push("Изменение класса")
+            raise ValueError("Группа не найдена: " + class_id)
+        new_name = node.name
+        new_aliases = node.aliases
         if name is not None:
-            if not name.strip():
-                raise ValueError("Название класса не может быть пустым")
-            node.name = name.strip()
+            if not str(name).strip():
+                raise ValueError("Название группы не может быть пустым")
+            new_name = str(name).strip()
         if aliases is not None:
-            node.aliases = aliases.strip()
-        if parent is not None:
-            if parent == class_id:
-                raise ValueError("Класс не может быть родителем самому себе")
-            if parent and parent in self.project.descendants(class_id):
-                raise ValueError("Нельзя переместить класс внутрь собственного поддерева")
-            if parent and self.project.find_class(parent) is None:
-                raise ValueError("Родительский класс не найден: " + parent)
-            node.parent = parent
+            new_aliases = str(aliases).strip()
+        self._push("Изменение группы")
+        node.name = new_name
+        node.aliases = new_aliases
         self.touch()
+        return node
 
     def delete_class(self, class_id):
         self._require_open()
         if self.project.find_class(class_id) is None:
             return {"removed": 0}
-        self._push("Удаление класса")
-        removed = set(self.project.descendants(class_id))
-        rep_ids = {r.id for r in self.project.representatives if r.class_id in removed}
+        self._push("Удаление группы")
         for rep in self.project.representatives:
-            if rep.class_id in removed:
+            if rep.class_id == class_id:
                 rep.class_id = ""
-        self.project.classes = [c for c in self.project.classes if c.id not in removed]
-        self.project.scenarios = [s for s in self.project.scenarios
-                                  if not any(cid in removed for cid in s.classes)]
+        self.project.classes = [c for c in self.project.classes if c.id != class_id]
+        scenarios = []
+        for scenario in self.project.scenarios:
+            scenario.classes = [cid for cid in scenario.classes if cid != class_id]
+            if scenario.classes:
+                scenarios.append(scenario)
+        self.project.scenarios = scenarios
         self.touch()
-        return {"removed": len(removed)}
+        return {"removed": 1}
 
     # ---------- представители ----------
 
@@ -255,15 +257,18 @@ class ProjectController:
 
     def add_representative(self, name, class_id, weight=1.0, gain_db=0.0, license="", note=""):
         self._require_open()
-        name = name.strip()
+        name = str(name).strip()
         if not name:
-            raise ValueError("Название представителя не может быть пустым")
+            raise ValueError("Название класса не может быть пустым")
+        class_id = (class_id or "").strip()
+        weight = float(weight)
+        gain_db = float(gain_db)
+        self._push("Добавление класса")
         if class_id:
             self.ensure_class(class_id)
-        self._push("Добавление представителя")
         existing = {r.id for r in self.project.representatives}
-        rep = Representative(self._slug(name, existing), name, class_id or "",
-                             float(weight), float(gain_db), license, note)
+        rep = Representative(self._slug(name, existing), name, class_id,
+                             weight, gain_db, license, note)
         self.project.representatives.append(rep)
         self.touch()
         return rep
@@ -272,23 +277,36 @@ class ProjectController:
         self._require_open()
         rep = self.project.find_representative(rep_id)
         if rep is None:
-            raise ValueError("Представитель не найден: " + rep_id)
-        self._push("Изменение представителя")
-        if "name" in fields and fields["name"].strip():
-            rep.name = fields["name"].strip()
+            raise ValueError("Класс не найден: " + rep_id)
+        updates = {}
+        if "name" in fields:
+            name = str(fields["name"]).strip()
+            if not name:
+                raise ValueError("Название класса не может быть пустым")
+            updates["name"] = name
         if "class_id" in fields:
             target_class = fields["class_id"] or ""
-            if target_class:
-                self.ensure_class(target_class)
-            rep.class_id = target_class
+            target_class = str(target_class).strip()
+            if target_class and self.project.find_class(target_class) is None:
+                raise ValueError("Группа не найдена: " + target_class)
+            updates["class_id"] = target_class
         if "weight" in fields:
-            rep.weight = max(0.0, float(fields["weight"]))
+            value = float(fields["weight"])
+            if not math.isfinite(value):
+                raise ValueError("Вес должен быть числом")
+            updates["weight"] = max(0.0, value)
         if "gain_db" in fields:
-            rep.gain_db = float(fields["gain_db"])
+            value = float(fields["gain_db"])
+            if not math.isfinite(value):
+                raise ValueError("Усиление должно быть числом")
+            updates["gain_db"] = value
         if "license" in fields:
-            rep.license = str(fields["license"])
+            updates["license"] = str(fields["license"])
         if "note" in fields:
-            rep.note = str(fields["note"])
+            updates["note"] = str(fields["note"])
+        self._push("Изменение класса")
+        for key, value in updates.items():
+            setattr(rep, key, value)
         self.touch()
         return rep
 
@@ -341,19 +359,23 @@ class ProjectController:
                 continue
         return self.add_collection(folder.name or "Набор", folder)
 
-    def add_collection(self, name, root, recursive=True):
-        self._require_open()
+    def _stored_root(self, root):
         root = Path(root)
         try:
             inside = root.resolve().is_relative_to(self.folder.resolve())
         except (AttributeError, OSError, ValueError):
-            inside = str(root).startswith(str(self.folder))
-        stored = str(root)
+            inside = False
         if inside:
             try:
-                stored = str(root.resolve().relative_to(self.folder.resolve())) or "."
+                return str(root.resolve().relative_to(self.folder.resolve())) or "."
             except (ValueError, OSError):
-                stored = str(root)
+                pass
+        return str(root)
+
+    def add_collection(self, name, root, recursive=True):
+        self._require_open()
+        root = Path(root)
+        stored = self._stored_root(root)
         self._push("Добавление набора")
         existing = {c.id for c in self.project.collections}
         collection = Collection(self._slug(name, existing), name.strip() or "Набор",
@@ -368,7 +390,7 @@ class ProjectController:
         if collection is None:
             raise ValueError("Набор не найден")
         self._push("Перепривязка набора")
-        collection.root = str(new_root)
+        collection.root = self._stored_root(new_root)
         self.touch(clear_plan=False)
         missing = 0
         for rec in self.project.recordings:
@@ -402,10 +424,30 @@ class ProjectController:
             self.project.markings = [m for m in self.project.markings
                                      if m.recording_id not in set(ids)]
         else:
-            default_id = self.default_collection().id
+            remaining = [c for c in self.project.collections if c.id != collection_id]
+            if not remaining:
+                existing = {c.id for c in self.project.collections}
+                new_id_value = self._slug("main", existing)
+                remaining = [Collection(new_id_value, "Проект", ".")]
+            target = remaining[0]
+            old_root = self.collection_root(collection)
+            target_root = Path(target.root or ".")
+            if not target_root.is_absolute():
+                target_root = self.folder / target_root
             for rec in self.project.recordings:
-                if rec.collection_id == collection_id:
-                    rec.collection_id = default_id
+                if rec.collection_id != collection_id:
+                    continue
+                old_path = Path(rec.file)
+                if not old_path.is_absolute():
+                    old_path = old_root / old_path
+                try:
+                    rec.file = str(old_path.resolve().relative_to(target_root.resolve()))
+                except (ValueError, OSError):
+                    rec.file = str(old_path.resolve()) if old_path.exists() else str(old_path)
+                rec.collection_id = target.id
+            self.project.collections = remaining
+            self.touch()
+            return len(ids)
         self.project.collections = [c for c in self.project.collections
                                     if c.id != collection_id]
         self.touch()
@@ -432,6 +474,9 @@ class ProjectController:
             resolved = str(source)
         for existing_rec in self.project.recordings:
             try:
+                stored_source = getattr(existing_rec, "source_path", "") or ""
+                if stored_source and str(Path(stored_source).resolve()) == resolved:
+                    return None
                 if str(self.resolve_recording_path(existing_rec).resolve()) == resolved:
                     return None
             except OSError:
@@ -459,6 +504,15 @@ class ProjectController:
                 shutil.copy2(source, target)
             stored = "assets/" + target.name
             probe = target
+            # Переносим датасетный CSV рядом с копией, чтобы автоимпорт разметки работал.
+            for suffix in (".csv", ".txt"):
+                sidecar_src = source.with_suffix(suffix)
+                sidecar_dst = target.with_suffix(suffix)
+                if sidecar_src.is_file() and not sidecar_dst.exists():
+                    try:
+                        shutil.copy2(sidecar_src, sidecar_dst)
+                    except OSError:
+                        pass
         else:
             collection = (self.project.find_collection(collection_id) if collection_id
                           else self.collection_for_folder(source.parent))
@@ -476,11 +530,11 @@ class ProjectController:
         if info["error"]:
             note += " | не удалось прочитать WAV: " + info["error"]
         existing = {r.id for r in self.project.recordings}
-        if not collection_id:
+        if not collection_id or self.project.find_collection(collection_id) is None:
             collection_id = self.default_collection().id
         rec = Recording(self._slug(source.stem, existing), stored,
                         info["duration_s"], info["sample_rate"] or 44100, "", note,
-                        collection_id)
+                        collection_id, resolved)
         self.project.recordings.append(rec)
         self.touch()
         return rec
@@ -502,16 +556,20 @@ class ProjectController:
     def _check_times(self, recording, onset, offset):
         onset = float(onset)
         offset = float(offset)
+        if not (math.isfinite(onset) and math.isfinite(offset)):
+            raise ValueError("Время должно быть конечным числом")
+        duration = float(recording.duration_s or 0.0)
+        onset = round(onset, 4)
+        offset = round(offset, 4)
         if onset < 0:
             raise ValueError("Начало не может быть отрицательным")
         if offset <= onset:
             raise ValueError("Конец должен быть больше начала")
-        duration = float(recording.duration_s or 0.0)
         if duration > 0 and offset > duration:
-            offset = duration
+            offset = round(duration, 4)
             if offset <= onset:
                 raise ValueError("Интервал выходит за длительность записи")
-        return round(onset, 4), round(offset, 4)
+        return onset, offset
 
     def add_marking(self, recording_id, representative_id, onset, offset,
                     confidence=1.0, source="manual", note="", merge=True):
@@ -591,23 +649,31 @@ class ProjectController:
         if mark is None:
             raise ValueError("Разметка не найдена")
         rec = self.project.find_recording(mark.recording_id)
+        if rec is None:
+            raise ValueError("Запись метки не найдена")
         onset = fields.get("onset", mark.onset)
         offset = fields.get("offset", mark.offset)
         onset, offset = self._check_times(rec, onset, offset)
+        new_rep = mark.representative_id
+        if "representative_id" in fields:
+            new_rep = fields["representative_id"]
+            if self.project.find_representative(new_rep) is None:
+                raise ValueError("Класс не найден")
+        new_conf = mark.confidence
+        if "confidence" in fields:
+            new_conf = max(0.0, min(1.0, float(fields["confidence"])))
+        new_note = str(fields["note"]) if "note" in fields else mark.note
+        new_source = mark.source
+        if "source" in fields and fields["source"] in MARKING_SOURCES:
+            new_source = fields["source"]
+        previous_rep = mark.representative_id
         self._push("Изменение разметки")
         mark.onset = onset
         mark.offset = offset
-        previous_rep = mark.representative_id
-        if "representative_id" in fields:
-            if self.project.find_representative(fields["representative_id"]) is None:
-                raise ValueError("Представитель не найден")
-            mark.representative_id = fields["representative_id"]
-        if "confidence" in fields:
-            mark.confidence = max(0.0, min(1.0, float(fields["confidence"])))
-        if "note" in fields:
-            mark.note = str(fields["note"])
-        if "source" in fields and fields["source"] in MARKING_SOURCES:
-            mark.source = fields["source"]
+        mark.representative_id = new_rep
+        mark.confidence = new_conf
+        mark.note = new_note
+        mark.source = new_source
         if merge:
             self._merge_overlaps(mark.recording_id, mark.representative_id, mark.id)
             if previous_rep != mark.representative_id:
@@ -670,13 +736,14 @@ class ProjectController:
     def delete_markings(self, marking_ids):
         self._require_open()
         ids = set(marking_ids)
-        if not ids:
+        before = len(self.project.markings)
+        kept = [m for m in self.project.markings if m.id not in ids]
+        if len(kept) == before:
             return 0
         self._push("Удаление разметки")
-        before = len(self.project.markings)
-        self.project.markings = [m for m in self.project.markings if m.id not in ids]
+        self.project.markings = kept
         self.touch()
-        return before - len(self.project.markings)
+        return before - len(kept)
 
     def clear_markings(self, recording_id):
         self._require_open()
@@ -759,10 +826,12 @@ class ProjectController:
         rec = self.project.find_recording(recording_id)
         if rec is None:
             raise ValueError("Запись не найдена")
-        path = sidecar.sidecar_path(self, rec)
-        if not path.is_file():
-            raise ValueError("Рядом с записью нет CSV")
-        rows = sidecar.parse_rows(path.read_text(encoding="utf-8-sig", errors="replace"))
+        path = sidecar.import_source_path(self, rec)
+        if path is None or not path.is_file():
+            raise ValueError("Для записи нет CSV с разметкой")
+        rows = sidecar.parse_rows(csvio.read_text(path))
+        if not rows:
+            raise ValueError("В CSV не найдено интервалов разметки")
         self._push("Перечтение CSV")
         self.project.markings = [m for m in self.project.markings
                                  if m.recording_id != recording_id]
@@ -795,18 +864,29 @@ class ProjectController:
     def apply_csv(self, kind, report):
         if not self.is_open or report is None or not report.ok:
             return None
-        self._push("Импорт CSV")
         handler = {
             "taxonomy": validate.apply_taxonomy,
             "representatives": validate.apply_representatives,
             "recordings": validate.apply_recordings,
             "markings": validate.apply_markings,
-        }[kind]
-        result = handler(self.project, report.rows)
+        }.get(kind)
+        if handler is None:
+            raise ValueError("Неизвестный тип CSV: " + str(kind))
+        candidate = copy.deepcopy(self.project)
+        result = handler(candidate, report.rows)
+        self._push("Импорт CSV")
+        self.project.classes = candidate.classes
+        self.project.representatives = candidate.representatives
+        self.project.recordings = candidate.recordings
+        self.project.markings = candidate.markings
+        self.project.collections = candidate.collections
+        self.project.aliases = candidate.aliases
+        if kind == "recordings":
+            self.ensure_collections()
         self.touch()
         return result
 
 
 def Scenario_restore(data):
-    from .schema import Scenario
-    return Scenario(**{k: v for k, v in data.items() if k in ("id", "classes", "mass")})
+    fields = set(Scenario.__dataclass_fields__.keys())
+    return Scenario(**{k: v for k, v in data.items() if k in fields})

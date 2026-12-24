@@ -1,8 +1,20 @@
 # -*- coding: utf-8 -*-
-"""Адаптер pyroomacoustics: метод зеркальных источников, поглощение по поверхностям."""
+"""Адаптер pyroomacoustics: метод зеркальных источников, поглощение по поверхностям.
+
+Импорт библиотеки необязательный: без неё движок остаётся в реестре, но
+доступен() == False с понятной причиной. pyroomacoustics работает на CPU.
+"""
+
+import threading
 
 import numpy as np
-import pyroomacoustics as pra
+
+try:
+    import pyroomacoustics as pra
+    IMPORT_ERROR = ""
+except Exception as exc:  # pragma: no cover - зависит от окружения
+    pra = None
+    IMPORT_ERROR = "{}: {}".format(type(exc).__name__, exc)
 
 ENGINE_ID = "pyroom"
 ENGINE_TITLE = "pyroomacoustics: метод изображений (CPU)"
@@ -10,10 +22,14 @@ CONTRACT_VERSION = 1
 
 PARAMS = [
     {"key": "max_order", "label": "Порядок отражений", "kind": "int",
-     "min": 1, "max": 12, "step": 1, "default": 10, "target": "simulate"},
+     "min": 1, "max": 20, "step": 1, "default": 10, "target": "simulate"},
 ]
 
 WALL_KEYS = ("west", "east", "south", "north", "floor", "ceiling")
+
+# pyroomacoustics хранит frac_delay_length и rir_hpf_enable в глобальных
+# constants; на время расчёта выставляем их согласованно и восстанавливаем.
+_PRA_LOCK = threading.Lock()
 
 
 def _materials(absorption, abs6):
@@ -39,19 +55,37 @@ class _Pra:
         room.add_microphone_array(pra.MicrophoneArray(self.mic_array.positions.T, fs))
         for position in trajectory.positions:
             room.add_source(np.asarray(position, float).tolist())
-        room.compute_rir()
+        with _PRA_LOCK:
+            old_hpf = pra.constants.get("rir_hpf_enable")
+            old_fdl = pra.constants.get("frac_delay_length")
+            try:
+                # Нулевая фаза HPF даёт ненулевой пре-ринглинг с отсчёта 0,
+                # а fractional-delay фильтр — фиксированную задержку fdl//2.
+                pra.constants.set("rir_hpf_enable", False)
+                room.compute_rir()
+            finally:
+                pra.constants.set("rir_hpf_enable", old_hpf)
+                pra.constants.set("frac_delay_length", old_fdl)
+        shift = int(old_fdl) // 2
         num_mics = self.mic_array.num_mics
         out = []
         for source in range(len(trajectory.positions)):
-            length = max(len(room.rir[m][source]) for m in range(num_mics))
+            trimmed = []
+            for m in range(num_mics):
+                rir = np.asarray(room.rir[m][source], dtype=np.float32)
+                trimmed.append(rir[shift:] if shift > 0 else rir)
+            length = max((len(rir) for rir in trimmed), default=1)
+            length = max(1, length)
             step = np.zeros((num_mics, length), dtype=np.float32)
             for m in range(num_mics):
-                rir = room.rir[m][source]
+                rir = trimmed[m]
                 step[m, :len(rir)] = rir
             out.append(step)
         return out
 
 
 def create(room_config, mic_array, params=None):
+    if pra is None:
+        raise RuntimeError("pyroomacoustics недоступен: " + IMPORT_ERROR)
     values = dict(params or {})
     return _Pra(room_config, mic_array, values.get("abs6"))

@@ -35,6 +35,22 @@ def t60_from_absorption(dims, alpha):
     return SABINE * room_volume(dims) / (area * alpha)
 
 
+def t60_from_abs6(dims, abs6):
+    """T60 по Сабину с площадным усреднением поглощения шести поверхностей.
+
+    abs6: [x0, x1, y0, y1, floor, ceiling] — поглощения (1 - отражение).
+    """
+    if not abs6 or len(abs6) != 6:
+        return t60_from_absorption(dims, float(abs6[0]) if abs6 else 0.0)
+    x, y, z = [float(v) for v in dims]
+    areas = [y * z, y * z, x * z, x * z, x * y, x * y]
+    total_area = sum(areas)
+    if total_area <= 0:
+        return 0.0
+    alpha = sum(float(a) * area for a, area in zip(abs6, areas)) / total_area
+    return t60_from_absorption(dims, alpha)
+
+
 def reflect_from_t60(t60, dims):
     return 1.0 - absorption_from_t60(dims, t60)
 
@@ -61,7 +77,7 @@ def room_pool(room, seed=0):
     rng = Random(seed)
     bins = max(1, int(room.bins))
     pool = []
-    legacy = not (getattr(room, "reflect_min", None) is not None)
+    legacy = bool(getattr(room, "use_t60", False))
     for cell in room_cells(room):
         for k in range(max(1, int(room.replicates))):
             ti = (cell["i"] + 0.5) / bins
@@ -75,16 +91,27 @@ def room_pool(room, seed=0):
             if legacy:
                 alpha = absorption_from_t60(dims, rng.uniform(room.t60_min, room.t60_max))
                 reflect = 1.0 - alpha
+                t60 = rng.uniform(room.t60_min, room.t60_max)
             else:
-                reflect = rng.uniform(room.reflect_min, room.reflect_max)
-                alpha = absorption_from_reflect(reflect)
+                floor = rng.uniform(min(room.floor_reflect_min, room.floor_reflect_max),
+                                    max(room.floor_reflect_min, room.floor_reflect_max))
+                ceiling = rng.uniform(min(room.ceiling_reflect_min, room.ceiling_reflect_max),
+                                      max(room.ceiling_reflect_min, room.ceiling_reflect_max))
+                walls = rng.uniform(min(room.reflect_min, room.reflect_max),
+                                    max(room.reflect_min, room.reflect_max))
+                reflect = walls
+                abs6 = [round(absorption_from_reflect(walls), 4)] * 4 + [
+                    round(absorption_from_reflect(floor), 4),
+                    round(absorption_from_reflect(ceiling), 4)]
+                alpha = sum(abs6) / 6.0
+                t60 = t60_from_abs6(dims, abs6)
             pool.append({
                 "id": "{}_r{}".format(cell["id"], k),
                 "cell": cell["id"],
                 "motion": cell["motion"],
                 "dims": dims,
                 "reflect": round(reflect, 3),
-                "t60": round(t60_from_absorption(dims, alpha), 3),
-                "abs6": [round(alpha, 4)] * 6,
+                "t60": round(t60, 3),
+                "abs6": ([round(alpha, 4)] * 6 if legacy else abs6),
             })
     return pool

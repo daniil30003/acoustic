@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Настройки приложения: хранятся вне проекта, в профиле пользователя."""
+"""Хранилище файла настроек: один JSON в профиле пользователя."""
 
 import json
 import os
@@ -39,8 +39,10 @@ def settings_path():
 
 def load():
     try:
-        data = json.loads(settings_path().read_text(encoding="utf-8"))
+        data = json.loads(settings_path().read_text(encoding="utf-8-sig"))
     except Exception:
+        data = {}
+    if not isinstance(data, dict):
         data = {}
     result = dict(DEFAULTS)
     for key in DEFAULTS:
@@ -51,6 +53,18 @@ def load():
     result["recent_projects"] = _migrate_recent(result["recent_projects"])
     if result.get("theme") not in ("light", "dark"):
         result["theme"] = "light"
+    try:
+        result["last_tab"] = int(result.get("last_tab", 0))
+    except (TypeError, ValueError):
+        result["last_tab"] = 0
+    try:
+        result["volume"] = max(0.0, min(1.0, float(result.get("volume", 0.8))))
+    except (TypeError, ValueError):
+        result["volume"] = 0.8
+    result["muted"] = bool(result.get("muted", False))
+    for key in ("last_project", "last_dir", "geometry", "window_state"):
+        if not isinstance(result.get(key), str):
+            result[key] = DEFAULTS[key]
     return result
 
 
@@ -68,7 +82,7 @@ def save(data):
 
 
 def push_recent(settings, folder):
-    """Добавляет проект в recent_projects как {name, path}; дедуп по пути."""
+    """Добавляет проект в recent_projects как {name, path}; свежий — первым."""
     folder = str(folder)
     entry = {"name": Path(folder).name, "path": folder}
     recent = []
@@ -83,23 +97,17 @@ def push_recent(settings, folder):
 
 
 def _migrate_recent(entries):
-    """Старый формат [str] -> новый [dict {name, path}]. Идемпотентно."""
     out = []
     for p in (entries or []):
         if isinstance(p, dict) and p.get("path"):
-            out.append(p)
+            out.append({"name": str(p.get("name") or Path(p["path"]).name),
+                        "path": str(p["path"])})
         elif isinstance(p, str) and p:
             out.append({"name": Path(p).name, "path": p})
     return out
 
 
 def recent_name(entry):
-    """Отображаемое имя недавнего проекта (без пути).
-
-    Принимает оба формата:
-      * строка-путь (старый) -> Path(entry).name
-      * dict {"name": ..., "path": ...} (новый, см. fix37)
-    """
     if isinstance(entry, dict):
         return (entry.get("name")
                 or Path(entry.get("path", "")).name
@@ -108,7 +116,6 @@ def recent_name(entry):
 
 
 def recent_path(entry):
-    """Путь к файлу проекта для открытия. Принимает оба формата."""
     if isinstance(entry, dict):
         return entry.get("path", "")
     return str(entry)

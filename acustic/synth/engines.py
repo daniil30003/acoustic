@@ -62,14 +62,17 @@ def engine_ids():
     return ordered
 
 
-def _pad(irs):
-    length = max(len(ir) for ir in irs) if irs else 1
+def _pad(irs, length=None):
+    target = int(length) if length is not None else (max(len(ir) for ir in irs) if irs else 1)
+    target = max(1, target)
     out = []
     for ir in irs:
-        arr = np.asarray(ir, dtype=np.float32)
-        if len(arr) < length:
-            arr = np.concatenate([arr, np.zeros(length - len(arr), dtype=np.float32)])
-        out.append(arr)
+        arr = np.asarray(ir, dtype=np.float32).ravel()
+        if len(arr) < target:
+            arr = np.concatenate([arr, np.zeros(target - len(arr), dtype=np.float32)])
+        elif len(arr) > target:
+            arr = arr[:target]
+        out.append(np.ascontiguousarray(arr, dtype=np.float32))
     return out
 
 
@@ -87,6 +90,9 @@ class _SimulatorEngine:
             if detail:
                 self.reason += "; ошибки импорта: " + detail
             return
+        import_error = str(spec.get("import_error", "") or "").strip()
+        if import_error:
+            self.reason = "нет зависимости: " + import_error
         if int(spec.get("version", 0)) != CONTRACT_VERSION:
             self.reason = "версия контракта {} (приложение ждёт {})".format(
                 spec.get("version"), CONTRACT_VERSION)
@@ -96,9 +102,13 @@ class _SimulatorEngine:
             from core.acoustic_simulator import RoomConfig, MicrophoneArray, SourceTrajectory
             self._core = (RoomConfig, MicrophoneArray, SourceTrajectory)
         except Exception as exc:
-            self.reason = "core.acoustic_simulator не импортируется: {}".format(exc)
+            if not self.reason:
+                self.reason = "core.acoustic_simulator не импортируется: {}".format(exc)
 
     def describe(self):
+        title = str(self.title or "")
+        if title.startswith(self.id + ":"):
+            return title
         return "{}: {}".format(self.id, self.title)
 
     def available(self):
@@ -174,20 +184,22 @@ class _SimulatorEngine:
         create_params, sim_params = split_params(self.params_schema(), values)
         order = int(sim_params.pop("max_order", order))
         sim_params.setdefault("rir_duration", ir_duration)
-        sim_params.setdefault("tmax", max(1.0, ir_duration * 2.0))
+        # Длина IR — ровно запрошенная пользователем (не удваиваем и не min 1 с).
+        sim_params.setdefault("tmax", max(0.05, ir_duration))
         sim_params.setdefault("tdiff", 0.1)
 
         simulator = self._simulator(room, mic_positions, create_params)
         path = [list(p) for p in (source_path or [])] or [[d / 2.0 for d in room["dims"]]]
         steps = len(path)
         step_duration = (scene_duration / float(steps - 1)
-                         if steps > 1 and scene_duration > 0 else max(ir_duration, 0.1))
+                         if steps > 1 and scene_duration > 0 else max(ir_duration, 0.05))
         trajectory = self._trajectory(SourceTrajectory, path, sample_rate, step_duration)
         rirs = simulator.simulate(trajectory, max_order=order, **sim_params)
         if not rirs:
             raise RuntimeError("{}: simulate() вернул пустой список".format(self.id))
         step = normalize_step(rirs[len(rirs) // 2])
-        return _pad([step[m] for m in range(step.shape[0])])
+        target = max(1, int(round(float(sample_rate) * max(0.05, ir_duration))))
+        return _pad([step[m] for m in range(step.shape[0])], target)
 
 
 def make_engines():

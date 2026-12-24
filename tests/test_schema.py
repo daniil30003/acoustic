@@ -27,18 +27,29 @@ class TestSchema(unittest.TestCase):
         self.assertEqual(q.room.bins, 2)
         self.assertEqual(q.synth.engine, type(q.synth)().engine)
 
-    def test_leaf_classes_and_descendants(self):
+    def test_flat_groups(self):
         p = Project()
-        p.classes = [ClassNode("a", "A"), ClassNode("a1", "A1", "a"), ClassNode("b", "B")]
-        self.assertEqual({c.id for c in p.leaf_classes()}, {"a1", "b"})
-        self.assertIn("a1", p.descendants("a"))
-        self.assertNotIn("b", p.descendants("a"))
+        p.classes = [ClassNode("a", "A"), ClassNode("b", "B")]
+        self.assertEqual({c.id for c in p.leaf_classes()}, {"a", "b"})
+        self.assertFalse(hasattr(p.classes[0], "parent"))
 
-    def test_representatives_of(self):
+    def test_representatives_of_group_only(self):
         p = Project()
-        p.classes = [ClassNode("a", "A"), ClassNode("a1", "A1", "a")]
-        p.representatives = [Representative("r1", "R1", "a1"), Representative("r2", "R2", "b")]
+        p.classes = [ClassNode("a", "A")]
+        p.representatives = [Representative("r1", "R1", "a"), Representative("r2", "R2", "b")]
         self.assertEqual([r.id for r in p.representatives_of("a")], ["r1"])
+        self.assertEqual(p.representatives_of("r1"), [])
+
+    def test_scenario_overlap_and_synth_fields_survive(self):
+        p = demo_project()
+        p.scenarios[0].overlap = 0.87
+        p.synth.time_step = 0.2
+        p.synth.per_engine = {"ism_custom": {"patch_size": 0.5}}
+        q = Project.from_dict(p.to_dict())
+        self.assertAlmostEqual(q.scenarios[0].overlap, 0.87)
+        self.assertAlmostEqual(q.synth.time_step, 0.2)
+        self.assertEqual(q.synth.per_engine, {"ism_custom": {"patch_size": 0.5}})
+        self.assertFalse(hasattr(q, "jobs"))
 
     def test_markings_sorted_and_length(self):
         p = Project()

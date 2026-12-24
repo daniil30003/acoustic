@@ -56,23 +56,27 @@ class TestSnr(unittest.TestCase):
 
     def _render(self, snr):
         sc = {
-            "id": "s", "duration": 1.0, "seed": 7, "snr": snr,
+            "id": "s", "duration": 1.0, "seed": 7, "snr": 20.0,
             "room": {"dims": [4.0, 4.0, 3.0]},
             "sources": [{"representative_id": self.rep.id, "recording_id": self.rec.id,
                          "onset": 0.0, "offset": 0.5, "clip_onset": 0.0, "gain_db": 0.0,
+                         "snr_db": snr,
                          "path": [[2.0, 2.0, 1.5]], "position": [2.0, 2.0, 1.5]}],
         }
         cfg = {"sample_rate": 16000, "ir_duration": 0.3, "motion_segments": 1,
                "gain_db": 0.0, "engine_params": {}}
         return render.SceneRenderer(self.c, DeltaEngine(), cfg).render(sc)
 
-    def test_higher_snr_quieter_tail(self):
-        low = self._render(10.0)["channels"][0]
-        high = self._render(30.0)["channels"][0]
-        tail = slice(int(0.6 * 16000), 16000)
-        rms_low = float(np.sqrt(np.mean(low[tail] ** 2)))
-        rms_high = float(np.sqrt(np.mean(high[tail] ** 2)))
-        self.assertGreater(rms_low, rms_high * 5)
+    def test_each_source_snr_relative_to_background(self):
+        active = slice(int(0.05 * 16000), int(0.45 * 16000))
+        quiet = slice(int(0.6 * 16000), 16000)
+        ratios = []
+        for snr in (10.0, 30.0):
+            sig = self._render(snr)["channels"][0]
+            noise_rms = float(np.sqrt(np.mean(sig[quiet] ** 2))) or 1e-12
+            sig_rms = float(np.sqrt(np.mean(sig[active] ** 2)))
+            ratios.append(sig_rms / noise_rms)
+        self.assertAlmostEqual(ratios[1] / max(ratios[0], 1e-9), 10.0, delta=1.0)
 
     def test_noise_decorrelated_between_channels(self):
         chs = self._render(10.0)["channels"]

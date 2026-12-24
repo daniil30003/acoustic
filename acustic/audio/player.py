@@ -93,6 +93,8 @@ class AudioPlayer(QtCore.QObject):
     positionChanged = Signal(float)
     playingChanged = Signal(bool)
     errorOccurred = Signal(str)
+    volumeChanged = Signal(float)
+    mutedChanged = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -101,6 +103,7 @@ class AudioPlayer(QtCore.QObject):
         self._volume = 0.8
         self._muted = False
         self._playing = False
+        self._stopping = False
         self._start = 0.0
         self._end = None
         self._loop = False
@@ -186,10 +189,12 @@ class AudioPlayer(QtCore.QObject):
     def set_volume(self, value):
         self._volume = max(0.0, min(1.0, float(value)))
         self._apply_volume()
+        self.volumeChanged.emit(self._volume)
 
     def set_muted(self, muted):
         self._muted = bool(muted)
         self._apply_volume()
+        self.mutedChanged.emit(self._muted)
         if self._muted and self._backend == "system" and self._playing:
             self.stop()
 
@@ -231,7 +236,8 @@ class AudioPlayer(QtCore.QObject):
             self.errorOccurred.emit("Не удалось определить длительность файла — "
                                     "системный плеер не остановится сам")
             return False
-        if self._end is not None and self._end - self._start < 0.02:
+        if self._end is not None and self._end - self._start < 0.005:
+            self.errorOccurred.emit("Слишком короткий интервал для воспроизведения")
             return False
 
         if self._backend == "qt":
@@ -250,25 +256,34 @@ class AudioPlayer(QtCore.QObject):
         return True
 
     def stop(self):
+        if self._stopping:
+            return
         was = self._playing
-        self._timer.stop()
-        if self._qt_player is not None:
-            try:
-                self._qt_player.stop()
-            except Exception:
-                pass
-        if self._sd_stream is not None:
-            try:
-                self._sd_stream.stop()
-                self._sd_stream.close()
-            except Exception:
-                pass
-            self._sd_stream = None
-        if self._backend == "system":
-            self._system_stop()
-        self._sd_index = [0]
-        self._sd_data = None
+        # Сначала снимаем флаг: синхронный playbackStateChanged(StoppedState)
+        # не должен принимать остановку за конец цикла и перезапускать звук.
         self._playing = False
+        self._stopping = True
+        self._timer.stop()
+        self._qt_pending = None
+        try:
+            if self._qt_player is not None:
+                try:
+                    self._qt_player.stop()
+                except Exception:
+                    pass
+            if self._sd_stream is not None:
+                try:
+                    self._sd_stream.stop()
+                    self._sd_stream.close()
+                except Exception:
+                    pass
+                self._sd_stream = None
+            if self._backend == "system":
+                self._system_stop()
+            self._sd_index = [0]
+            self._sd_data = None
+        finally:
+            self._stopping = False
         if was:
             self.playingChanged.emit(False)
 
@@ -308,30 +323,38 @@ class AudioPlayer(QtCore.QObject):
         return True
 
     def _on_qt_status(self, status):
+        if self._stopping or not self._playing:
+            return
         if self._qt_pending is not None and (status == self._qt_loaded or status == self._qt_buffered):
             try:
                 self._qt_player.setPosition(self._qt_pending)
             except Exception:
                 pass
             self._qt_pending = None
-        if status == self._qt_end and self._playing:
+        if status == self._qt_end:
             if self._loop:
                 self._restart()
             else:
                 self.stop()
 
     def _on_qt_state(self, state):
-        if self._playing and state == self._qt_stopped and self._qt_pending is None:
-            if self._loop:
-                self._restart()
-            else:
-                self.stop()
+        # Завершение цикла обрабатывается в _on_qt_status (EndOfMedia), чтобы
+        # не перезапускать воспроизведение дважды и не путать stop() с концом.
+        return
 
     def _on_qt_error(self, *args):
         text = ""
         for value in args:
             if isinstance(value, str) and value:
                 text = value
+        self._playing = False
+        self._timer.stop()
+        if self._qt_player is not None and not self._stopping:
+            try:
+                self._qt_player.stop()
+            except Exception:
+                pass
+        self._qt_pending = None
         self.errorOccurred.emit(text or "Ошибка QtMultimedia")
 
     def _sd_play(self, path):
@@ -380,7 +403,10 @@ class AudioPlayer(QtCore.QObject):
         if slice_data.size == 0:
             return False
         from ..synth.wavwrite import write_wav
-        self._tmp = Path(tempfile.gettempdir()) / "acustic_preview_{}.wav".format(os.getpid())
+        handle = tempfile.NamedTemporaryFile(prefix="acustic_preview_{}_".format(os.getpid()),
+                                             suffix=".wav", delete=False)
+        self._tmp = Path(handle.name)
+        handle.close()
         try:
             write_wav(self._tmp, [slice_data], audio.sample_rate)
         except Exception as exc:
@@ -411,6 +437,10 @@ class AudioPlayer(QtCore.QObject):
                 winsound.PlaySound(None, winsound.SND_PURGE)
             elif self._proc is not None:
                 self._proc.terminate()
+                try:
+                    self._proc.wait(timeout=1.0)
+                except Exception:
+                    pass
         except Exception:
             pass
         self._proc = None

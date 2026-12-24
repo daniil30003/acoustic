@@ -8,7 +8,7 @@ from .config import adaptive_params
 from .geometry import RoomGeometry
 from .table import PathTable
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 
 def _ism_cache_dir():

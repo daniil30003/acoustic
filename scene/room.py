@@ -187,24 +187,9 @@ class Room:
                 closest_wall_idx = wall_idx
                 hit_point = Vector3.from_numpy(point)
 
-        # Сдвиг точки попадания внутрь комнаты
-        if hit_point is not None and closest_wall_idx >= 0:
-            epsilon = 0.01  # 1 см
-            if abs(hit_point.x) < epsilon:
-                hit_point.x = epsilon
-            elif abs(hit_point.x - self.size_x) < epsilon:
-                hit_point.x = self.size_x - epsilon
-
-            if abs(hit_point.y) < epsilon:
-                hit_point.y = epsilon
-            elif abs(hit_point.y - self.size_y) < epsilon:
-                hit_point.y = self.size_y - epsilon
-
-            if abs(hit_point.z) < epsilon:
-                hit_point.z = epsilon
-            elif abs(hit_point.z - self.size_z) < epsilon:
-                hit_point.z = self.size_z - epsilon
-
+        # Точку попадания не сдвигаем: сдвиг на 1 см искажал накопленную
+        # дистанцию и относил попадания у границ патчей к соседнему патчу.
+        # Повторное попадание в ту же стену отсекается условием t < 0.01.
         return closest_wall_idx, min_dist, hit_point
 
     def point_to_patch_id(self, hit_point: Vector3, wall_idx: int) -> int:

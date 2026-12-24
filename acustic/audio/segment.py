@@ -13,11 +13,15 @@ def energy_intervals(data, sample_rate, threshold=0.06, min_duration=0.12,
         return []
     level = peak * float(threshold)
     frame = max(1, int(sample_rate * float(frame_ms) / 1000.0))
-    frames = int(data.size // frame)
-    if frames == 0:
-        return [(0.0, round(data.size / float(sample_rate), 3))] if peak > level else []
-
-    env = np.max(np.abs(data[: frames * frame].reshape(frames, frame)), axis=1)
+    if data.size < frame:
+        end = round(data.size / float(sample_rate), 3)
+        if peak > level and end >= float(min_duration):
+            return [(0.0, end)]
+        return []
+    frames = int(np.ceil(data.size / float(frame)))
+    padded = np.zeros(frames * frame, dtype=np.float32)
+    padded[:data.size] = data
+    env = np.max(np.abs(padded.reshape(frames, frame)), axis=1)
     active = env > level
 
     runs = []
@@ -27,7 +31,8 @@ def energy_intervals(data, sample_rate, threshold=0.06, min_duration=0.12,
             j = i
             while j < frames and active[j]:
                 j += 1
-            runs.append([i * frame / float(sample_rate), j * frame / float(sample_rate)])
+            end_sample = min(data.size, j * frame)
+            runs.append([i * frame / float(sample_rate), end_sample / float(sample_rate)])
             i = j
         else:
             i += 1
@@ -39,4 +44,5 @@ def energy_intervals(data, sample_rate, threshold=0.06, min_duration=0.12,
         else:
             merged.append([start, end])
 
-    return [(round(s, 3), round(e, 3)) for s, e in merged if (e - s) >= float(min_duration)]
+    return [(round(s, 3), round(e, 3)) for s, e in merged
+            if (e - s) >= float(min_duration)]

@@ -2,12 +2,12 @@
 """
 Диалог сопоставления меток.
 
-Одна строка на незнакомую метку. Класс можно выбрать существующий, создать
-прямо здесь (в том числе общий для нескольких меток, например animals для
-dog и cat) или оставить представителя без класса.
+Одна строка на незнакомую метку. Класс (метку) можно выбрать существующий,
+создать прямо здесь или оставить без группы. Новая группа создаётся только
+при нажатии «Применить» — отмена диалога ничего в проекте не меняет.
 """
 
-from ..qt import QtWidgets, QtGui, Qt
+from ..qt import QtWidgets, Qt
 from ..model.naming import slugify
 
 NEW_CLASS = "__new__"
@@ -18,16 +18,11 @@ class NewClassDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.controller = controller
         self.setWindowTitle("Новая группа")
-        self.resize(420, 150)
+        self.resize(380, 120)
         layout = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
         self.name_edit = QtWidgets.QLineEdit(suggested)
-        self.parent_combo = QtWidgets.QComboBox()
-        self.parent_combo.addItem("(без родителя)", "")
-        for cid, path in (controller.class_items() if controller.is_open else []):
-            self.parent_combo.addItem(path, cid)
-        form.addRow("Название:", self.name_edit)
-        form.addRow("Внутри группы:", self.parent_combo)
+        form.addRow("Название группы:", self.name_edit)
         layout.addLayout(form)
         buttons = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -43,7 +38,7 @@ class NewClassDialog(QtWidgets.QDialog):
         self.accept()
 
     def values(self):
-        return self.name_edit.text().strip(), self.parent_combo.currentData() or ""
+        return self.name_edit.text().strip(), ""
 
 
 def _exec(dialog):
@@ -56,16 +51,16 @@ class MappingDialog(QtWidgets.QDialog):
         self.controller = controller
         self.pending = list(pending)
         self._combos = {}
-        self._created = []
+        self._pending_groups = []
         self.setWindowTitle("Новые метки в разметке")
         self.resize(820, 460)
 
         layout = QtWidgets.QVBoxLayout(self)
         intro = QtWidgets.QLabel(
-            "В CSV встретились метки, которых нет среди классов. "
-            "Укажите класс (метку) и, при желании, группу. Группу можно создать здесь — "
-            "например, Animals для Dog и Cat — и назначить её сразу нескольким строкам. "
-            "Ответ запомнится: следующие файлы с той же меткой импортируются без вопросов.")
+            "В CSV встретились метки, которых нет среди классов. Укажите класс "
+            "(звуковую метку) и, при желании, группу. Класс без группы не попадёт "
+            "в выборку. Ответ запомнится: следующие файлы с той же меткой "
+            "импортируются без вопросов.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
@@ -131,16 +126,18 @@ class MappingDialog(QtWidgets.QDialog):
         self.btn_apply.clicked.connect(self.accept)
         self.btn_skip.clicked.connect(self.reject)
 
-    # ---------- классы ----------
+    # ---------- группы ----------
 
     def _class_items(self):
-        return self.controller.class_items() if self.controller.is_open else []
+        items = self.controller.class_items() if self.controller.is_open else []
+        items = list(items) + [(gid, name) for gid, name in self._pending_groups]
+        return items
 
     def _fill_combo(self, combo, selected=None):
         current = selected if selected is not None else combo.currentData()
         combo.blockSignals(True)
         combo.clear()
-        combo.addItem("Без группы", "")
+        combo.addItem("Без группы (не участвует в выборке)", "")
         for cid, path in self._class_items():
             combo.addItem(path, cid)
         combo.addItem("＋ Создать группу по имени метки", NEW_CLASS)
@@ -161,19 +158,14 @@ class MappingDialog(QtWidgets.QDialog):
         dialog = NewClassDialog(self.controller, suggested, self)
         if _exec(dialog) != QtWidgets.QDialog.Accepted:
             return
-        name, parent_id = dialog.values()
+        name, _parent_id = dialog.values()
         existing = {c.id for c in self.controller.project.classes}
+        existing |= {gid for gid, _ in self._pending_groups}
         class_id = slugify(name, existing, fallback="class")
-        try:
-            self.controller.add_class(class_id, name, parent_id)
-        except Exception as exc:
-            QtWidgets.QMessageBox.critical(self, "Ошибка", str(exc))
-            return
-        self._created.append(class_id)
+        self._pending_groups.append((class_id, name))
         self._rebuild_combos()
         self._fill_combo(self.bulk_combo, class_id)
-        rows = self._target_rows()
-        for index in rows:
+        for index in self._target_rows():
             self._fill_combo(self.table.cellWidget(index, 3), class_id)
 
     def _target_rows(self):
@@ -188,20 +180,17 @@ class MappingDialog(QtWidgets.QDialog):
         for row in self._target_rows():
             self._fill_combo(self.table.cellWidget(row, 3), value)
 
-    def _cleanup_created(self):
-        if not self._created or not self.controller.is_open:
-            return
-        project = self.controller.project
-        used = {r.class_id for r in project.representatives}
-        used |= {c.parent for c in project.classes if c.parent}
-        removable = [cid for cid in self._created if cid not in used]
-        if removable:
-            project.classes = [c for c in project.classes if c.id not in set(removable)]
-            self.controller.save()
-
-    def reject(self):
-        self._cleanup_created()
-        super().reject()
+    def accept(self):
+        # Материализуем отложенные группы только в момент применения.
+        for class_id, name in self._pending_groups:
+            if self.controller.project.find_class(class_id) is None:
+                try:
+                    self.controller.add_class(class_id, name)
+                except Exception as exc:
+                    QtWidgets.QMessageBox.critical(self, "Ошибка", str(exc))
+                    return
+        self._pending_groups = []
+        super().accept()
 
     # ---------- результат ----------
 

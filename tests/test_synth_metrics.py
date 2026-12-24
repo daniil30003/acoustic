@@ -58,6 +58,24 @@ class TestMetrics(unittest.TestCase):
         x[500] = 1.0
         self.assertAlmostEqual(first_arrival(x, FS), 500 / FS, places=6)
 
+    def test_first_arrival_ignores_bandlimited_pre_ringing(self):
+        # Аналог sinc-импульса pyroom: боковые лепестки/пре-ринглинг до пика.
+        x = np.zeros(FS, dtype=np.float32)
+        center = 500
+        x[:] = 0.01 * np.sin(np.arange(FS) * 0.05)  # слабый фон ~1% от пика
+        n = np.arange(-400, 401)
+        pulse = np.sinc(n * 0.15) * np.hamming(n.size)
+        x[center - 400:center + 401] += pulse.astype(np.float32)
+        self.assertAlmostEqual(first_arrival(x, FS), center / FS, places=6)
+
+    def test_first_arrival_picks_main_lobe_peak(self):
+        x = np.zeros(FS, dtype=np.float32)
+        center = 500
+        n = np.arange(-400, 401)
+        # Основной лепесток sinc: порог 25% пересекается до центра, но пик — в центре.
+        x[center - 400:center + 401] = (np.sinc(n * 0.2) * np.hamming(n.size)).astype(np.float32)
+        self.assertAlmostEqual(first_arrival(x, FS), center / FS, places=6)
+
 
 class TestNormalize(unittest.TestCase):
     def test_peak_reaches_target(self):

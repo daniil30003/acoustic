@@ -1,8 +1,8 @@
 # acustic
 
 Оконное приложение для подготовки пространственного аудиодатасета:
-классы, представители, ручная разметка, управление выборкой, синтез
-импульсных откликов и экспорт. Работает на Astra Linux и Windows 10.
+группы и классы, ручная разметка, выборка по группам, синтез импульсных
+откликов и экспорт. Работает на Astra Linux и Windows 10.
 
 ## Быстрый старт
 
@@ -13,50 +13,75 @@
     python check_env.py
     python run.py
 
-Подробности установки и офлайн-развёртывания: docs/DEPLOY.md.
+При запуске без открытого проекта приложение просит выбрать проект и не даёт
+работать вне проекта. Пункт **Проект → Демо-пример (Образцы)** создаёт готовый
+проект из встроенных примеров: группы, классы, разметка, смеси и план — можно
+сразу переходить к синтезу. Подробности установки: docs/DEPLOY.md.
 
 ## Этапы работы
 
-1. **Классы** — иерархия с алиасами.
-2. **Представители** — WAV-файлы с классом, весом и усилением.
-3. **Разметка** — волна, регионы, числовые интервалы, авто-интервалы, отмена.
-4. **Выборка** — комнаты, сценарии с массами, план сцен, отчёт покрытия.
-5. **Синтез** — движки (встроенный ISM, ism_custom, pyroomacoustics),
-   фоновый рендер, многоканальные WAV, events.csv, manifest.json.
-6. **Экспорт** — ZIP датасета, отдельные CSV, отчёт покрытия, проект.
+1. **Классы** — плоские группы и классы (звуковые метки). Класс может быть без
+   группы — тогда он не участвует в выборке.
+2. **Записи и разметка** — наборы папок, WAV/CSV, волна, регионы, интервалы,
+   авто-разметка, отмена. Рабочая разметка хранится в `annotations/` проекта.
+3. **Выборка** — комнаты, смеси **групп**, наложение, доли обучение/проверка/
+   экзамен, отчёт покрытия. Сначала добавляются смеси, затем собирается план.
+4. **Синтез** — таблица плана с галочками готовности, параметры движка
+   (включая шаг событий), фоновый рендер, многоканальные WAV и покадровые CSV.
+   Выходных файлов на сцену ровно два: `.wav` и `.csv`.
+5. **Экспорт** — ZIP датасета с рендерами, разложенными по `train/val/test`.
 
-## Форматы обмена
+## Выходные данные синтеза
 
-    instances.csv    instance_id,file,class_id,weight,gain_db,duration_s,sample_rate,license,note
-    annotations.csv  instance_id,onset,offset,label,confidence,source,note
-    taxonomy.csv     class_id,name,parent_id,aliases
-    scenes.csv       scene_id,...,azimuth,elevation,distance,split
+    renders/<движок>/<train|val|test>/sc_XXXX.wav  — многоканальный WAV (PCM 16 бит)
+    renders/<движок>/<train|val|test>/sc_XXXX.csv  — только звучащие источники:
+                                                     t, class, representative, snr_db,
+                                                     azimuth, elevation, distance, x, y, z
 
-Время в секундах. DOA в градусах относительно центра микрофонного массива
-(тетраэдр, 4 канала).
+- Время `t` отсчитывается от начала синтеза сцены (0).
+- Колонки `active` нет: строки пишутся только пока источник звучит.
+- У каждого источника свой `snr_db` относительно фонового шума.
+- Микрофонный массив размещается в случайной точке комнаты (`mic_anchor`);
+  массив можно задать вручную (пресеты и свои массивы).
+- Движение источника: стоячее, прямолинейное, криволинейное.
+
+## Форматы CSV обмена
+
+    taxonomy.csv         class_id,name,aliases
+    representatives.csv  representative_id,name,class_id,weight,gain_db,license,note
+    recordings.csv       recording_id,file,collection_id,duration_s,sample_rate,license,note
+    markings.csv         recording_id,representative_id,label,onset,offset,confidence,source,note
+
+Время в секундах, углы в градусах, расстояния в метрах.
+
+## Синтез и движки
+
+Доступность движков зависит от установленных пакетов:
+
+- `ism_custom` — встроенный CPU-движок (numpy), доступен всегда;
+- `pyroom` — pyroomacoustics (CPU), входит в `requirements.txt`;
+- `gpurir` — опционально, нужен пакет gpuRIR и CUDA;
+- `ism_custom_gpu` — опционально, нужен cupy и CUDA.
+
+Недоступные движки остаются в списке с причиной, а не исчезают молча.
 
 ## Хранение
 
-Проект — папка с project.json, assets/, exports/, backups/.
-JSON читается глазами; при необходимости мигрируем на SQLite,
-слой acustic/model/json_store.py изолирован.
-
-## Синтез
-
-По умолчанию встроенный CPU-движок: метод зеркальных источников и
-статистический поздний хвост, только numpy. Существующий движок ism_custom
-подключается автоматически, если в корне репозитория есть пакеты core, scene,
-precomputation. GPU-движки — опциональный плагин, см. docs/DEPLOY.md.
+Проект — папка с `project.json`, `assets/`, `annotations/`, `exports/`,
+`backups/`, `.acustic/`. Запись `project.json` атомарная, хранятся 5 резервных
+копий.
 
 ## Проверка
 
+    python check_env.py
     python -m unittest discover -s tests -v
 
 ## Структура
 
-    acustic/          приложение (qt, model, io, audio, sampling, synth, ui, worker)
-    core/ scene/ precomputation/ ism_custom/ simulators/ tracing/ utils/
-                      существующий код синтеза, импортируется без изменений
+    acustic/          приложение (model, io, audio, sampling, synth, ui)
+    core/ scene/ precomputation/ ism_custom/ simulators/ utils/
+    demo_assets/      встроенный пример «Образцы» (WAV + CSV)
     packaging/        spec-файл и скрипты сборки PyInstaller
-    docs/             STRUCTURE.md, DEPLOY.md
+    docs/             STRUCTURE.md, DEPLOY.md, ALGORITHM_ANALYSIS.md
     tests/            юнит-тесты
+    tools/            сравнение движков и воспроизводимый анализ алгоритмов

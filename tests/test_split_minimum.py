@@ -66,7 +66,7 @@ class TestSplitMinimum(unittest.TestCase):
                     for axis in range(3):
                         self.assertGreaterEqual(point[axis], 0.3)
                         self.assertLessEqual(point[axis], dims[axis] - 0.3)
-                sector = int(source["doa"]["azimuth"] // width)
+                sector = int(source.get("sector", int(source["doa"]["azimuth"] // width)))
                 self.assertIn(sector, allowed)
 
 

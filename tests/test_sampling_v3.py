@@ -63,11 +63,16 @@ class TestPlanV3(unittest.TestCase):
         self.assertGreater(len(result["scenes"]), 0)
         self.assertEqual(result["coverage"]["leakage"], 0)
 
-    def test_rooms_are_blocked(self):
+    def test_rooms_are_used_and_mixed(self):
+        self.p.sampling.test_new_conditions = False
         scenes = build_plan(self.p)["scenes"]
-        ids = [s["room"]["id"] for s in scenes]
-        blocks = 1 + sum(1 for a, b in zip(ids, ids[1:]) if a != b)
-        self.assertLessEqual(blocks, len(set(ids)) + 1)
+        ids = {s["room"]["id"] for s in scenes}
+        self.assertEqual(len(ids), 4)
+        by_room = {}
+        for scene in scenes:
+            by_room.setdefault(scene["room"]["id"], set()).add(scene["scenario_id"])
+        # комнаты не закреплены жёстко за одной смесью
+        self.assertTrue(any(len(value) > 1 for value in by_room.values()))
 
     def test_source_inside_room(self):
         for scene in build_plan(self.p)["scenes"]:
@@ -85,11 +90,14 @@ class TestPlanV3(unittest.TestCase):
                 self.assertEqual(len(source["path"]), 1)
 
     def test_curved_differs_from_linear(self):
-        self.p.room.motions = ["walk"]
+        from acustic.model.schema import normalize_motion
+        self.assertEqual(normalize_motion("walk"), "curved")
+        self.p.room.motions = ["curved"]
         curved = build_plan(self.p)["scenes"][0]["sources"][0]["path"]
         self.p.room.motions = ["linear"]
         linear = build_plan(self.p)["scenes"][0]["sources"][0]["path"]
         self.assertNotEqual(curved, linear)
+        self.assertGreater(len(curved), 1)
 
     def test_fill_controls_length(self):
         self.p.sampling.fill = 0.5
@@ -106,11 +114,13 @@ class TestPlanV3(unittest.TestCase):
                 self.assertAlmostEqual(scene["sources"][0]["onset"],
                                        scene["sources"][1]["onset"], places=2)
 
-    def test_no_global_polyphony_cap(self):
-        self.p.scenarios = [Scenario("s3", ["birds", "bells", "car"], 1.0)]
+    def test_polyphony_cap_enforced(self):
+        self.p.scenarios = [Scenario("s3", ["g1", "g2"], 1.0)]
         self.p.sampling.max_polyphony = 1
-        scene = build_plan(self.p)["scenes"][0]
-        self.assertEqual(len(scene["sources"]), 3)
+        result = build_plan(self.p)
+        self.assertEqual(result["scenes"], [])
+        self.assertTrue(result["coverage"]["skipped_scenarios"])
+        self.assertTrue(all(len(s["sources"]) <= 1 for s in result["scenes"]))
 
 
 if __name__ == "__main__":

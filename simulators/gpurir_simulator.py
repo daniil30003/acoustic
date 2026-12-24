@@ -1,15 +1,19 @@
 # -*- coding: utf-8 -*-
-"""Адаптер gpuRIR. Импорт честный: нет пакета/CUDA — движок недоступен с причиной."""
+"""Адаптер gpuRIR. Нет пакета/CUDA — движок недоступен с причиной."""
 
 import numpy as np
 
+IMPORT_ERROR = ""
 try:
-    from utils.cuda_setup import ensure_cuda_dlls
-    ensure_cuda_dlls()
-except ImportError:
-    pass
-
-import gpuRIR
+    try:
+        from utils.cuda_setup import ensure_cuda_dlls
+        ensure_cuda_dlls()
+    except Exception:
+        pass
+    import gpuRIR
+except Exception as exc:  # pragma: no cover - зависит от окружения
+    gpuRIR = None
+    IMPORT_ERROR = "{}: {}".format(type(exc).__name__, exc)
 
 ENGINE_ID = "gpurir"
 ENGINE_TITLE = "gpuRIR: гибрид ISM + диффузный хвост (GPU)"
@@ -17,7 +21,7 @@ CONTRACT_VERSION = 1
 
 PARAMS = [
     {"key": "max_order", "label": "Отражений (nb_img)", "kind": "int",
-     "min": 1, "max": 15, "step": 1, "default": 10, "target": "simulate"},
+     "min": 1, "max": 20, "step": 1, "default": 10, "target": "simulate"},
     {"key": "tdiff", "label": "Переход к диффузии, с", "kind": "float",
      "min": 0.02, "max": 0.5, "step": 0.01, "decimals": 2, "default": 0.1,
      "target": "simulate"},
@@ -38,7 +42,7 @@ class _Gpu:
     def simulate(self, trajectory, max_order=15, **kwargs):
         fs = trajectory.sample_rate
         x, y, z = self.room_config.dimensions
-        tmax = float(kwargs.get("tmax", 2.0))
+        tmax = float(kwargs.get("tmax", 1.0))
         rir = np.asarray(gpuRIR.simulateRIR(
             room_sz=[float(x), float(y), float(z)], beta=self._beta(),
             pos_src=trajectory.positions.astype(np.float32),
@@ -58,6 +62,8 @@ class _Gpu:
 
 
 def create(room_config, mic_array, params=None):
+    if gpuRIR is None:
+        raise RuntimeError("gpuRIR недоступен: " + IMPORT_ERROR)
     values = dict(params or {})
     abs6 = values.get("abs6")
     return _Gpu(room_config, mic_array, abs6)

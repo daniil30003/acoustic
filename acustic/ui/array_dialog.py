@@ -4,6 +4,7 @@
 from ..qt import QtWidgets, QtGui, Qt, QtCore, exec_dialog
 from ..model.schema import MicArraySpec, new_id
 from ..synth.arrays import FORWARD, presets, place_array, validate
+from .ask import yes_no
 
 
 class ArrayDialog(QtWidgets.QDialog):
@@ -44,7 +45,7 @@ class ArrayDialog(QtWidgets.QDialog):
         box.setLayout(row)
         form.addRow("Направление:", box)
 
-        self.anchor_check = QtWidgets.QCheckBox("привязка к центру комнаты")
+        self.anchor_check = QtWidgets.QCheckBox("случайно в комнате (по сцене)")
         self.anchor_check.setChecked(True)
         form.addRow("Привязка:", self.anchor_check)
         self.anchor_edits = []
@@ -122,6 +123,7 @@ class ArrayDialog(QtWidgets.QDialog):
     def _load(self, *_):
         self._loading = True
         spec, owned = self._current()
+        self.result_id = self.combo.currentData() or "tetra4"
         if owned:
             self.name_edit.setText(spec.name)
             positions = spec.positions
@@ -164,15 +166,22 @@ class ArrayDialog(QtWidgets.QDialog):
             point = []
             for col in range(3):
                 item = self.table.item(row, col)
+                text = (item.text() if item else "").strip().replace(",", ".")
                 try:
-                    point.append(float(item.text().replace(",", ".")) if item else 0.0)
+                    value = float(text) if text else 0.0
                 except ValueError:
-                    point.append(0.0)
+                    raise ValueError("строка {}, столбец {}: не число ({!r})".format(
+                        row + 1, col + 1, item.text() if item else ""))
+                point.append(value)
             out.append(point)
         return out
 
     def _preview(self):
-        positions = self._positions()
+        try:
+            positions = self._positions()
+        except ValueError as exc:
+            self.hint.setText("Ошибка: " + str(exc))
+            return
         direction = [s.value() for s in self.dir_edits]
         error = validate(positions, direction)
         if error:
@@ -191,12 +200,17 @@ class ArrayDialog(QtWidgets.QDialog):
         if not owned:
             self._preview()
             return
-        error = validate(self._positions(), [s.value() for s in self.dir_edits])
+        try:
+            positions = self._positions()
+        except ValueError as exc:
+            self.hint.setText("Ошибка: " + str(exc))
+            return
+        error = validate(positions, [s.value() for s in self.dir_edits])
         if error:
             self.hint.setText("Ошибка: " + error)
             return
         spec.name = self.name_edit.text().strip() or spec.name
-        spec.positions = self._positions()
+        spec.positions = positions
         spec.direction = [s.value() for s in self.dir_edits]
         spec.anchor = ([] if self.anchor_check.isChecked()
                        else [s.value() for s in self.anchor_edits])
@@ -204,11 +218,19 @@ class ArrayDialog(QtWidgets.QDialog):
         self._preview()
 
     def _duplicate(self):
-        spec, _owned = self._current()
-        positions = spec["positions"] if isinstance(spec, dict) else spec.positions
-        item = MicArraySpec(new_id("arr"),
-                            (spec["name"] if isinstance(spec, dict) else spec.name) + " (копия)",
-                            [list(p) for p in positions], list(FORWARD), [])
+        spec, owned = self._current()
+        if owned:
+            positions = [list(p) for p in spec.positions]
+            direction = list(spec.direction or FORWARD)
+            anchor = list(spec.anchor or [])
+            name = spec.name
+        else:
+            positions = [list(p) for p in spec["positions"]]
+            direction = list(FORWARD)
+            anchor = []
+            name = spec["name"]
+        item = MicArraySpec(new_id("arr"), name + " (копия)",
+                            positions, direction, anchor)
         self.controller.project.mic_arrays.append(item)
         self.controller.touch(clear_plan=False)
         self.result_id = item.id
@@ -218,11 +240,14 @@ class ArrayDialog(QtWidgets.QDialog):
         spec, owned = self._current()
         if not owned:
             return
+        if not yes_no(self, "Удаление массива",
+                      "Удалить массив «{}»?\n\nОтменить удаление будет нельзя.".format(spec.name)):
+            return
         self.controller.project.mic_arrays = [
             a for a in self.controller.project.mic_arrays if a.id != spec.id]
         self.controller.touch(clear_plan=False)
-        self.result_id = "tetra4"
         self._reload("tetra4")
+        self.result_id = self.combo.currentData() or "tetra4"
 
     def _add_row(self):
         row = self.table.rowCount()

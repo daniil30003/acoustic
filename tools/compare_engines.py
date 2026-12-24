@@ -3,8 +3,10 @@
 """
 Сравнение движков на одной и той же сцене.
 
-Пишет renders/<движок>/cmp_XXXX.wav (+_mic1.wav) — их подхватывает панель
+Пишет renders/<движок>/<часть>/cmp_XXXX.wav — их подхватывает панель
 «Сравнение движков» во вкладке «Синтез». Отчёт: exports/compare/report.csv|.md.
+В режиме --project существующие рендеры сцены не перезаписываются: сравнение
+пишется под именем --name (по умолчанию cmp_0001).
 
 Примеры:
   python tools/compare_engines.py
@@ -16,6 +18,7 @@
 import argparse
 import csv
 import json
+import shutil
 import sys
 import tempfile
 import time
@@ -77,40 +80,35 @@ def write_dry(path, data, rate):
         wf.writeframes((np.clip(data, -1, 1) * 32767).astype("<i2").tobytes())
 
 
-def engine_dir(controller, engine_id):
+def engine_dir(controller, engine_id, split=None):
     from acustic.synth import render
-    try:
-        return render.renders_dir(controller, engine_id)
-    except TypeError:
-        base = render.renders_dir(controller) / engine_id
-        base.mkdir(parents=True, exist_ok=True)
-        return base
+    return render.renders_dir(controller, engine_id, split or None)
 
 
 def build_case(args, workspace):
     rate = int(args.sr)
-    data, rate = dry_signal(args.signal, args.duration, rate, args.wav)
-    dry = workspace / "dry.wav"
-    write_dry(dry, data, rate)
     controller = ProjectController()
     if args.project:
         controller.open(args.project)
         scenes = (controller.project.plan or {}).get("scenes", [])
         scene = next((s for s in scenes if s["id"] == args.scene), None) if args.scene else None
-        if scene is None and scenes:
+        if scene is None and scenes and not args.scene:
             scene = scenes[0]
-        if scene is not None:
-            return controller, scene, rate
-        controller.add_class("cmp", "Сравнение")
-        rep = controller.add_representative("Проба", "cmp")
-        rec = controller.add_recording_from_file(dry, copy=False)
-        controller.add_marking(rec.id, rep.id, 0.0, min(args.duration, rec.duration_s or args.duration))
-    else:
-        controller.create(workspace / "proj", demo=False)
-        controller.add_class("cmp", "Сравнение")
-        rep = controller.add_representative("Проба", "cmp")
-        rec = controller.add_recording_from_file(dry, copy=False)
-        controller.add_marking(rec.id, rep.id, 0.0, args.duration)
+        if scene is None:
+            raise SystemExit("Сцена не найдена в плане проекта: {}".format(args.scene or "(план пуст)"))
+        scene = dict(scene)
+        scene["source_scene_id"] = scene.get("id", "")
+        scene["id"] = args.name
+        scene.setdefault("scenario_label", " + ".join(scene.get("classes", [])))
+        return controller, scene, rate
+    data, rate = dry_signal(args.signal, args.duration, rate, args.wav)
+    dry = workspace / "dry.wav"
+    write_dry(dry, data, rate)
+    controller.create(workspace / "proj", demo=False)
+    controller.add_class("cmp", "Сравнение")
+    rep = controller.add_representative("Проба", "cmp")
+    rec = controller.add_recording_from_file(dry, copy=False)
+    controller.add_marking(rec.id, rep.id, 0.0, args.duration)
     dims = [float(v) for v in args.room]
     alpha = float(args.absorption)
     abs6 = ([float(v) for v in args.abs6] if getattr(args, "abs6", None)
@@ -161,108 +159,118 @@ def main(argv=None):
     if args.signal == "file" and not args.wav:
         parser.error("--signal file требует --wav")
 
-    with tempfile.TemporaryDirectory() as tmp:
-        workspace = Path(tmp)
-        controller, scene, rate = build_case(args, workspace)
-        out_root = Path(controller.folder) / "exports"
-        report_dir = out_root / "compare"
-        report_dir.mkdir(parents=True, exist_ok=True)
+    if args.project:
+        workspace = Path(tempfile.mkdtemp(prefix="acustic_compare_"))
+    else:
+        workspace = ROOT / "exports" / "compare_workspace"
+        if workspace.exists():
+            shutil.rmtree(workspace)
+        workspace.mkdir(parents=True, exist_ok=True)
+    controller, scene, rate = build_case(args, workspace)
+    out_root = Path(controller.folder) / "exports"
+    report_dir = out_root / "compare"
+    report_dir.mkdir(parents=True, exist_ok=True)
 
-        dims = scene["room"]["dims"]
-        center = [d / 2.0 for d in dims]
-        mics = mic_positions(center, 0.05)
-        source = scene["sources"][0]
-        position = source["position"]
-        distance = float(np.linalg.norm(np.asarray(position) - np.asarray(mics[0])))
-        params = {"max_order": args.order, "rir_duration": args.ir,
-                  "scene_duration": scene["duration"]}
-        cfg = {"sample_rate": rate, "ir_duration": args.ir, "mic_radius": 0.05,
-               "motion_segments": 1, "gain_db": 0.0,
-               "engine_params": {"max_order": args.order}}
+    from acustic.synth.render import array_setup
+    dims = scene["room"]["dims"]
+    mics, anchor, _spec = array_setup(scene, {})
+    source = scene["sources"][0]
+    position = source["position"]
+    # Пишем RIR для mics[0], поэтому и ожидаемая задержка — до mics[0], не до anchor.
+    distance = float(np.linalg.norm(np.asarray(position) - np.asarray(mics[0])))
+    abs6 = scene["room"].get("abs6") or []
+    actual_absorption = (sum(abs6) / 6.0 if abs6 else
+                         1.0 - float(scene["room"].get("reflect", 0.5)))
+    actual_duration = float(scene.get("duration", args.duration))
+    params = {"max_order": args.order, "rir_duration": args.ir,
+              "scene_duration": actual_duration}
+    cfg = {"sample_rate": rate, "ir_duration": args.ir, "mic_radius": 0.05,
+           "motion_segments": 1, "gain_db": 0.0, "mic_anchor": scene.get("mic_anchor"),
+           "engine_params": {"max_order": args.order}}
 
-        rows, reference = [], None
-        for engine in registry.engines():
-            row = {key: "" for key in COLUMNS}
-            row["engine"] = engine.id
-            try:
-                available = engine.available()
-                reason = "" if available else (getattr(engine, "reason", "") or "недоступен")
-            except Exception as exc:
-                available, reason = False, str(exc)
-            row["available"] = int(bool(available))
-            row["reason"] = reason
-            if not available:
-                rows.append(row)
-                print("{:16s} недоступен — {}".format(engine.id, reason))
-                continue
-            try:
-                started = time.perf_counter()
-                irs = engine.ir(scene["room"], [position], mics, rate, dict(params))
-                cold = time.perf_counter() - started
-                started = time.perf_counter()
-                engine.ir(scene["room"], [position], mics, rate, dict(params))
-                warm = time.perf_counter() - started
-                metrics = rir_metrics(irs[0], rate, distance)
-                row.update({
-                    "cold_s": round(cold, 4), "warm_s": round(warm, 4),
-                    "rir_len": metrics["length"],
-                    "peak": round(metrics["peak"], 6), "rms": round(metrics["rms"], 6),
-                    "first_ms": None if metrics["first_arrival_ms"] is None
-                    else round(metrics["first_arrival_ms"], 3),
-                    "expected_ms": None if metrics["expected_first_ms"] is None
-                    else round(metrics["expected_first_ms"], 3),
-                    "error_ms": None if metrics["arrival_error_ms"] is None
-                    else round(metrics["arrival_error_ms"], 3),
-                    "t60_s": round(metrics["t60_s"], 3),
-                })
-                if reference is None:
-                    reference = irs[0]
-                    row["corr_vs_ref"] = 1.0
-                else:
-                    row["corr_vs_ref"] = round(correlation(reference, irs[0], rate), 4)
-
-                result = SceneRenderer(controller, engine, cfg).render(scene)
-                channels = result["channels"]
-                preview = channels if args.raw_preview else normalize_peak(channels)
-                folder = engine_dir(controller, engine.id)
-                write_wav(folder / (scene["id"] + ".wav"), channels, result["sample_rate"])
-                write_wav(folder / (scene["id"] + "_mic1.wav"),
-                          [preview[0]], result["sample_rate"])
-                if getattr(args, "rir_audio", False):
-                    write_wav(folder / (scene["id"] + "_rir.wav"),
-                              [normalize_peak([irs[0]])[0]], rate)
-                row["audio_peak"] = round(float(np.max(np.abs(channels[0]))), 6)
-                row["audio_rms"] = round(float(np.sqrt(np.mean(channels[0] ** 2))), 6)
-                print("{:16s} холодный {:.3f} с  тёплый {:.3f} с  T60≈{:.2f} с  corr={}".format(
-                    engine.id, cold, warm, metrics["t60_s"], row["corr_vs_ref"]))
-            except Exception as exc:
-                row["reason"] = "{}: {}".format(type(exc).__name__, exc)
-                print("{:16s} ошибка — {}".format(engine.id, row["reason"]))
+    rows, reference = [], None
+    for engine in registry.engines():
+        row = {key: "" for key in COLUMNS}
+        row["engine"] = engine.id
+        try:
+            available = engine.available()
+            reason = "" if available else (getattr(engine, "reason", "") or "недоступен")
+        except Exception as exc:
+            available, reason = False, str(exc)
+        row["available"] = int(bool(available))
+        row["reason"] = reason
+        if not available:
             rows.append(row)
+            print("{:16s} недоступен — {}".format(engine.id, reason))
+            continue
+        try:
+            started = time.perf_counter()
+            irs = engine.ir(scene["room"], [position], mics, rate, dict(params))
+            cold = time.perf_counter() - started
+            started = time.perf_counter()
+            engine.ir(scene["room"], [position], mics, rate, dict(params))
+            warm = time.perf_counter() - started
+            metrics = rir_metrics(irs[0], rate, distance)
+            row.update({
+                "cold_s": round(cold, 4), "warm_s": round(warm, 4),
+                "rir_len": metrics["length"],
+                "peak": round(metrics["peak"], 6), "rms": round(metrics["rms"], 6),
+                "first_ms": None if metrics["first_arrival_ms"] is None
+                else round(metrics["first_arrival_ms"], 3),
+                "expected_ms": None if metrics["expected_first_ms"] is None
+                else round(metrics["expected_first_ms"], 3),
+                "error_ms": None if metrics["arrival_error_ms"] is None
+                else round(metrics["arrival_error_ms"], 3),
+                "t60_s": round(metrics["t60_s"], 3),
+            })
+            if reference is None:
+                reference = irs[0]
+                row["corr_vs_ref"] = 1.0
+            else:
+                row["corr_vs_ref"] = round(correlation(reference, irs[0], rate), 4)
 
-        with (report_dir / "report.csv").open("w", encoding="utf-8", newline="") as fh:
-            writer = csv.DictWriter(fh, fieldnames=COLUMNS, lineterminator="\n")
-            writer.writeheader()
-            for row in rows:
-                writer.writerow(row)
-        lines = ["# Сравнение движков", "",
-                 "Комната: {} м, поглощение {}, источник {:.2f} м, {} Гц, {} с".format(
-                     " x ".join(str(v) for v in dims), args.absorption,
-                     distance, rate, args.duration),
-                 "Превью: {}".format("без нормировки" if args.raw_preview
-                                     else "нормировано по пику"), "",
-                 "| " + " | ".join(COLUMNS) + " |",
-                 "|" + "|".join(["---"] * len(COLUMNS)) + "|"]
+            result = SceneRenderer(controller, engine, cfg).render(scene)
+            channels = result["channels"]
+            folder = engine_dir(controller, engine.id, scene.get("split", ""))
+            # Только основной WAV сцены сравнения; без _mic1 и без перезаписи
+            # существующих рендеров проекта.
+            write_wav(folder / (scene["id"] + ".wav"), channels, result["sample_rate"])
+            if getattr(args, "rir_audio", False):
+                write_wav(folder / (scene["id"] + "_rir.wav"),
+                          [normalize_peak([irs[0]])[0]], rate)
+            row["audio_peak"] = round(float(np.max(np.abs(channels[0]))), 6)
+            row["audio_rms"] = round(float(np.sqrt(np.mean(channels[0] ** 2))), 6)
+            print("{:16s} холодный {:.3f} с  тёплый {:.3f} с  T60≈{:.2f} с  corr={}".format(
+                engine.id, cold, warm, metrics["t60_s"], row["corr_vs_ref"]))
+        except Exception as exc:
+            row["reason"] = "{}: {}".format(type(exc).__name__, exc)
+            print("{:16s} ошибка — {}".format(engine.id, row["reason"]))
+        rows.append(row)
+
+    with (report_dir / "report.csv").open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=COLUMNS, lineterminator="\n")
+        writer.writeheader()
         for row in rows:
-            lines.append("| " + " | ".join(str(row.get(k, "")) for k in COLUMNS) + " |")
-        (report_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        (report_dir / "report.json").write_text(
-            json.dumps({"scene": scene["id"], "rows": rows}, ensure_ascii=False, indent=2),
-            encoding="utf-8")
+            writer.writerow(row)
+    lines = ["# Сравнение движков", "",
+             "Комната: {} м, поглощение {:.3f}, источник {:.2f} м, {} Гц, {} с".format(
+                 " x ".join(str(v) for v in dims), actual_absorption,
+                 distance, rate, actual_duration),
+             "Превью: {}".format("без нормировки" if args.raw_preview
+                                 else "нормировано по пику"), "",
+             "| " + " | ".join(COLUMNS) + " |",
+             "|" + "|".join(["---"] * len(COLUMNS)) + "|"]
+    for row in rows:
+        lines.append("| " + " | ".join(str(row.get(k, "")) for k in COLUMNS) + " |")
+    (report_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (report_dir / "report.json").write_text(
+        json.dumps({"scene": scene["id"], "rows": rows}, ensure_ascii=False, indent=2),
+        encoding="utf-8")
 
-        print("\nОтчёт: {}".format(report_dir / "report.md"))
-        print("Слушать: python run.py -> Синтез -> Сравнение движков -> сцена {}".format(
-            scene["id"]))
+    if args.project:
+        shutil.rmtree(workspace, ignore_errors=True)
+    print("\nОтчёт: {}".format(report_dir / "report.md"))
+    print("Слушать: вкладка «Синтез» -> Сравнение движков -> сцена {}".format(scene["id"]))
     return 0
 
 

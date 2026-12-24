@@ -45,10 +45,18 @@ def coverage_text(coverage):
                          ", ".join(NAMES.get(k, k) for k in missing_parts)))
     if pairs:
         low = min(pairs.items(), key=lambda kv: kv[1]["coverage"])
+        low_name = low[1].get("label") or low[0]
         lines.append("Слабое место: смесь {} покрыта на {:.0f}%".format(
-            low[0], low[1]["coverage"] * 100))
-    incomplete = [key for key, value in pairs.items() if value["coverage"] < 1.0]
+            low_name, low[1]["coverage"] * 100))
+    incomplete = [(value.get("label") or key, value) for key, value in pairs.items()
+                  if value["coverage"] < 1.0]
     if incomplete:
+        names = [label for label, _ in sorted(incomplete)[:6]]
         lines.append("Не полностью покрыты смеси: {} — добавьте примеров.".format(
-            ", ".join(sorted(incomplete)[:6])))
+            ", ".join(names)))
+    skipped = coverage.get("skipped_scenarios") or []
+    if skipped:
+        lines.append("Пропущены смеси: {}.".format(
+            "; ".join("{} ({})".format(item.get("label") or item.get("id"), item.get("reason", ""))
+                      for item in skipped[:6])))
     return "\n".join(lines)

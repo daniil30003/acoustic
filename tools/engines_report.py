@@ -10,6 +10,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from acustic.synth import registry
 
 for engine in registry.reload():
-    print("{:8s} | доступен: {} | {}".format(
-        engine.id, "да" if engine.available() else "нет",
-        engine.describe() if engine.available() else engine.reason))
+    status = "доступен: да" if engine.available() else "доступен: нет"
+    detail = engine.describe() if engine.available() else (engine.reason or "недоступен")
+    print("{:8s} | {:<13} | {}".format(engine.id, status, detail))

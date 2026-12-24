@@ -60,18 +60,28 @@ def load(folder):
     if not target.is_file():
         raise StoreError("В папке нет " + PROJECT_FILE + ": " + str(folder))
     try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise StoreError("Файл проекта повреждён: " + str(exc)) from exc
-    return Project.from_dict(data)
+        data = json.loads(target.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict):
+            raise StoreError("Файл проекта повреждён: ожидался JSON-объект")
+        return Project.from_dict(data)
+    except StoreError:
+        raise
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError,
+            AttributeError, KeyError) as exc:
+        raise StoreError("Файл проекта повреждён: {}".format(exc)) from exc
 
 
 def _backup(folder, target):
     backups = folder / BACKUPS_DIR
     backups.mkdir(exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    shutil.copy2(target, backups / ("project_" + stamp + ".json"))
-    items = sorted(backups.glob("project_*.json"))
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    candidate = backups / ("project_" + stamp + ".json")
+    index = 2
+    while candidate.exists():
+        candidate = backups / ("project_{}_{}.json".format(stamp, index))
+        index += 1
+    shutil.copy2(target, candidate)
+    items = sorted(backups.glob("project_*.json"), key=lambda p: (p.stat().st_mtime, p.name))
     for old in items[:-MAX_BACKUPS]:
         try:
             old.unlink()

@@ -106,11 +106,11 @@ class PickClassDialog(QtWidgets.QDialog):
         accepted = dialog.exec() if hasattr(dialog, "exec") else dialog.exec_()
         if accepted != QtWidgets.QDialog.Accepted:
             return
-        name, parent_id = dialog.values()
+        name, _parent_id = dialog.values()
         existing = {c.id for c in self.controller.project.classes}
         class_id = slugify(name, existing, fallback="class")
         try:
-            self.controller.add_class(class_id, name, parent_id)
+            self.controller.add_class(class_id, name)
         except Exception as exc:
             QtWidgets.QMessageBox.critical(self, "Ошибка", str(exc))
             return
@@ -186,7 +186,7 @@ class MarkingTab(QtWidgets.QWidget):
         self.collections_list.setContextMenuPolicy(Qt.CustomContextMenu)
         files_layout.addWidget(self.collections_list)
         col_buttons = QtWidgets.QHBoxLayout()
-        self.btn_add_collection = QtWidgets.QPushButton("Папку…")
+        self.btn_add_collection = QtWidgets.QPushButton("Добавить папку…")
         self.btn_relink_collection = QtWidgets.QPushButton("Перепривязать")
         col_buttons.addWidget(self.btn_add_collection)
         col_buttons.addWidget(self.btn_relink_collection)
@@ -201,10 +201,8 @@ class MarkingTab(QtWidgets.QWidget):
         self.recordings_list.setAcceptDrops(False)
         files_layout.addWidget(self.recordings_list, 1)
         self.btn_add_wav = QtWidgets.QPushButton("Добавить WAV…")
-        self.btn_add_folder = QtWidgets.QPushButton("Добавить папку…")
         self.copy_check = QtWidgets.QCheckBox("копировать в assets")
         files_layout.addWidget(self.btn_add_wav)
-        files_layout.addWidget(self.btn_add_folder)
         files_layout.addWidget(self.copy_check)
         top_layout.addWidget(files_panel)
 
@@ -312,12 +310,14 @@ class MarkingTab(QtWidgets.QWidget):
         self.spin_onset.setRange(0.0, 36000.0)
         self.spin_onset.setDecimals(3)
         self.spin_onset.setSingleStep(0.01)
+        self.spin_onset.setKeyboardTracking(False)
         edit_layout.addWidget(self.spin_onset)
         edit_layout.addWidget(QtWidgets.QLabel("конец"))
         self.spin_offset = QtWidgets.QDoubleSpinBox()
         self.spin_offset.setRange(0.0, 36000.0)
         self.spin_offset.setDecimals(3)
         self.spin_offset.setSingleStep(0.01)
+        self.spin_offset.setKeyboardTracking(False)
         edit_layout.addWidget(self.spin_offset)
         self.duration_label = QtWidgets.QLabel("")
         self.duration_label.setProperty("role", "muted")
@@ -337,14 +337,13 @@ class MarkingTab(QtWidgets.QWidget):
 
         self.recordings_list.currentItemChanged.connect(self._on_recording_selected)
         self.recordings_list.customContextMenuRequested.connect(self._recordings_menu)
-        self.collections_list.currentItemChanged.connect(lambda *_: self._reload_recordings())
+        self.collections_list.currentItemChanged.connect(self._on_collection_changed)
         self.collections_list.customContextMenuRequested.connect(self._collections_menu)
         self.btn_add_collection.clicked.connect(self.add_collection_folder)
         self.btn_relink_collection.clicked.connect(self.relink_collection)
         self.btn_pending.clicked.connect(self.open_mapping)
         self.btn_collapse.clicked.connect(self._toggle_all_groups)
         self.btn_add_wav.clicked.connect(self.add_wav)
-        self.btn_add_folder.clicked.connect(self.add_folder)
         self.btn_play.clicked.connect(self.play_selection)
         self.btn_stop.clicked.connect(self.stop_playback)
         self.btn_undo.clicked.connect(self.undo)
@@ -408,7 +407,7 @@ class MarkingTab(QtWidgets.QWidget):
         bind("Ctrl+C", lambda: None if _editing_focus() else self.copy_marking())
         bind("Ctrl+V", lambda: None if _editing_focus() else self.paste_marking())
         bind("Ctrl+I", self.add_wav)
-        bind("Ctrl+Shift+I", self.add_folder)
+        bind("Ctrl+Shift+I", self.add_collection_folder)
         bind("F", lambda: self.wave.fit())
         bind("+", lambda: self.wave.zoom(0.6))
         bind("=", lambda: self.wave.zoom(0.6))
@@ -438,11 +437,11 @@ class MarkingTab(QtWidgets.QWidget):
         self.btn_redo.setIcon(icons.icon("redo"))
         self.btn_fit.setIcon(icons.icon("fit"))
         self.btn_add_wav.setIcon(icons.icon("plus"))
-        self.btn_add_folder.setIcon(icons.icon("folder"))
+        self.btn_add_collection.setIcon(icons.icon("folder"))
         self.btn_collapse.setIcon(icons.icon("chevron_down"))
         self.btn_collapse.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         for widget in (self.btn_play, self.btn_stop, self.btn_undo, self.btn_redo,
-                       self.btn_fit, self.btn_add_wav, self.btn_add_folder,
+                       self.btn_fit, self.btn_add_wav, self.btn_add_collection,
                        self.btn_collapse):
             widget.setIconSize(QtCore.QSize(16, 16))
 
@@ -594,6 +593,7 @@ class MarkingTab(QtWidgets.QWidget):
             self._say(str(exc))
             return
         self._focus_on(mark.id)
+        self._repair_selection_after_create(mark.id, source.representative_id, onset, offset)
         self._after_change("Копия создана")
 
     def _say(self, text):
@@ -653,6 +653,9 @@ class MarkingTab(QtWidgets.QWidget):
         previous = self._selected_mark
         if previous and previous != mark_id:
             self._settle(previous)
+        if mark_id and (not self.controller.is_open or
+                        self.controller.project.find_marking(mark_id) is None):
+            mark_id = None
         self._selected_mark = mark_id
         self.wave.set_focus(mark_id)
         self.lanes.set_selected(mark_id)
@@ -664,6 +667,12 @@ class MarkingTab(QtWidgets.QWidget):
         try:
             self._reload_collections()
             self._reload_recordings()
+            if self._selected_mark:
+                rec = self._recording()
+                mark = self.controller.project.find_marking(self._selected_mark) \
+                    if self.controller.is_open else None
+                if mark is None or rec is None or mark.recording_id != rec.id:
+                    self._selected_mark = None
             self._load_audio()
             self._reload_lanes()
             self._reload_selection_row()
@@ -671,6 +680,19 @@ class MarkingTab(QtWidgets.QWidget):
             self._update_pending()
         finally:
             self._loading = False
+
+    def _on_collection_changed(self, *_):
+        if self._loading or not self.controller.is_open:
+            return
+        self._settle(self._selected_mark)
+        self.player.stop()
+        self._selected_mark = None
+        self._audio_key = None
+        self._reload_recordings()
+        self._load_audio()
+        self._reload_lanes()
+        self._reload_selection_row()
+        self._update_controls()
 
     def _active_collection(self):
         item = self.collections_list.currentItem() if hasattr(self, "collections_list") else None
@@ -702,6 +724,7 @@ class MarkingTab(QtWidgets.QWidget):
         self.btn_relink_collection.setEnabled(bool(self._active_collection()))
 
     def _reload_recordings(self):
+        previous = self._recording_id
         current = self._recording_id
         collection_id = self._active_collection()
         self.recordings_list.blockSignals(True)
@@ -730,6 +753,13 @@ class MarkingTab(QtWidgets.QWidget):
             self.recordings_list.setCurrentRow(0)
         item = self.recordings_list.currentItem()
         self._recording_id = item.data(Qt.UserRole) if item is not None else None
+        if self._recording_id != previous:
+            self._audio_key = None
+            if self._selected_mark:
+                mark = self.controller.project.find_marking(self._selected_mark) \
+                    if self.controller.is_open else None
+                if mark is None or mark.recording_id != self._recording_id:
+                    self._selected_mark = None
         self.recordings_list.blockSignals(False)
 
     def _load_audio(self):
@@ -747,7 +777,7 @@ class MarkingTab(QtWidgets.QWidget):
         self._audio = None
         try:
             self._audio = read_wav(self.controller.resolve_recording_path(rec))
-        except WavReadError as exc:
+        except (WavReadError, ValueError, OSError) as exc:
             self.info_label.setText(str(exc))
             self.wave.clear_audio()
             return
@@ -755,14 +785,17 @@ class MarkingTab(QtWidgets.QWidget):
             rec.duration_s = round(self._audio.duration, 6)
             rec.sample_rate = self._audio.sample_rate
         self.wave.set_audio(self._audio.data, self._audio.sample_rate, self._audio.duration)
+        self.lanes.set_duration(self._audio.duration)
         self.lanes.set_view(0.0, max(self._audio.duration, 0.1))
         self.overview.set_duration(self._audio.duration)
         self.overview.set_view(0.0, max(self._audio.duration, 0.1))
         self._playhead = 0.0
         self.wave.set_playhead(0.0)
+        self.lanes.set_playhead(0.0)
+        self.overview.set_playhead(0.0)
+        self._update_time_label()
         self.info_label.setText("{}   ·   {:.3f} с   ·   {} Гц".format(
             Path(rec.file).name, self._audio.duration, self._audio.sample_rate))
-        self._update_time_label()
 
     def _sync_wave_marks(self):
         active = self.lanes.active_lane()
@@ -862,7 +895,8 @@ class MarkingTab(QtWidgets.QWidget):
         audio = self._audio is not None
         sound = self.player.available
         self.btn_add_wav.setEnabled(opened)
-        self.btn_add_folder.setEnabled(opened)
+        self.btn_add_collection.setEnabled(opened)
+        self.btn_relink_collection.setEnabled(opened and bool(self._active_collection()))
         self.copy_check.setEnabled(opened)
         self.recordings_list.setEnabled(opened)
         self.btn_play.setEnabled(audio and sound)
@@ -887,7 +921,7 @@ class MarkingTab(QtWidgets.QWidget):
 
     # ---------- импорт ----------
 
-    def _import_paths(self, paths):
+    def _import_paths(self, paths, collection_id=None):
         if not self.controller.is_open:
             return
         copy = self.copy_check.isChecked()
@@ -903,23 +937,37 @@ class MarkingTab(QtWidgets.QWidget):
         if not files:
             self._say("WAV не найдены")
             return
-        collection_id = None
-        if folders and not copy:
+        if folders and not copy and collection_id is None:
             collection_id = self.controller.collection_for_folder(folders[0]).id
         added, skipped, imported, errors = 0, 0, 0, []
         last = None
-        for path in files:
-            try:
-                rec = self.controller.add_recording_from_file(path, copy=copy,
-                                                              collection_id=collection_id)
-                if rec is None:
-                    skipped += 1
-                    continue
-                last = rec
-                added += 1
-                imported += sidecar.import_sidecar(self.controller, rec)
-            except Exception as exc:
-                errors.append("{}: {}".format(path.name, exc))
+        progress = QtWidgets.QProgressDialog(
+            "Загрузка записей и CSV-разметки…", "", 0, max(1, len(files)), self)
+        progress.setWindowTitle("acustic")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setCancelButton(None)
+        progress.setMinimumDuration(0)
+        progress.setMinimumWidth(440)
+        progress.show()
+        try:
+            for index, path in enumerate(files, start=1):
+                progress.setLabelText("{}  ({}/{})".format(path.name, index, len(files)))
+                progress.setValue(index - 1)
+                QtWidgets.QApplication.processEvents()
+                try:
+                    rec = self.controller.add_recording_from_file(
+                        path, copy=copy, collection_id=collection_id)
+                    if rec is None:
+                        skipped += 1
+                        continue
+                    last = rec
+                    added += 1
+                    imported += sidecar.import_sidecar(self.controller, rec)
+                except Exception as exc:
+                    errors.append("{}: {}".format(path.name, exc))
+            progress.setValue(len(files))
+        finally:
+            progress.close()
         if last is not None:
             self._recording_id = last.id
             self._audio_key = None
@@ -1014,22 +1062,25 @@ class MarkingTab(QtWidgets.QWidget):
             self._fragment_menu(mark_id)
             return
         menu = QtWidgets.QMenu(self)
+        unresolved = lane_id == UNRESOLVED
         start, end = self.wave.selection()
         if end - start >= 0.01:
-            menu.addAction("Создать фрагмент",
-                           lambda: self._create_for(lane_id, None, (start, end)))
+            action = menu.addAction("Создать фрагмент",
+                                    lambda: self._create_for(lane_id, None, (start, end)))
         else:
-            menu.addAction("Создать фрагмент", lambda: self._create_for(lane_id, time))
+            action = menu.addAction("Создать фрагмент", lambda: self._create_for(lane_id, time))
+        action.setEnabled(not unresolved)
         if self._clipboard:
-            menu.addAction("Вставить", lambda: self._paste_into(lane_id))
-        menu.addAction("Автозаполнение", lambda: self.auto_fill_dialog(lane_id))
+            paste = menu.addAction("Вставить", lambda: self._paste_into(lane_id))
+            paste.setEnabled(not unresolved)
+        auto = menu.addAction("Автозаполнение", lambda: self.auto_fill_dialog(lane_id))
+        auto.setEnabled(not unresolved)
         _exec_menu(menu)
 
     def _recordings_menu(self, point):
         item = self.recordings_list.itemAt(point)
         menu = QtWidgets.QMenu(self)
         menu.addAction("Добавить WAV…", self.add_wav)
-        menu.addAction("Добавить папку…", self.add_folder)
         if item is not None:
             rec_id = item.data(Qt.UserRole)
             menu.addSeparator()
@@ -1054,8 +1105,11 @@ class MarkingTab(QtWidgets.QWidget):
         ids = self.lanes.lane_ids()
         if not ids:
             return
-        index = self.lanes.lane_index(self.lanes.active_lane())
-        index = (index + step) % len(ids) if index >= 0 else 0
+        active = self.lanes.active_lane()
+        if active in ids:
+            index = (ids.index(active) + step) % len(ids)
+        else:
+            index = 0 if step >= 0 else len(ids) - 1
         self.lanes.set_active(ids[index])
 
     def _on_active_changed(self, lane_id):
@@ -1066,6 +1120,11 @@ class MarkingTab(QtWidgets.QWidget):
         self._sync_wave_marks()
 
     def _escape(self):
+        focus = QtWidgets.QApplication.focusWidget()
+        if focus is self.search_edit:
+            self.search_edit.clear()
+            focus.clearFocus()
+            return
         self._settle(self._selected_mark)
         self._selected_mark = None
         self.wave.set_focus(None)
@@ -1100,9 +1159,10 @@ class MarkingTab(QtWidgets.QWidget):
     def _on_recording_selected(self, current, _previous=None):
         if self._loading or current is None:
             return
+        new_id = current.data(Qt.UserRole)
         self._settle(self._selected_mark)
         self.player.stop()
-        self._recording_id = current.data(Qt.UserRole)
+        self._recording_id = new_id
         self._audio_key = None
         self._selected_mark = None
         self.refresh()
@@ -1113,12 +1173,31 @@ class MarkingTab(QtWidgets.QWidget):
         self.lanes.set_snap(step)
 
     def _on_seek(self, time):
+        rec = self._recording()
+        if rec is None or self._audio is None:
+            return
+        duration = self._audio.duration
+        time = max(0.0, min(float(time), duration))
         self._playhead = time
         self.wave.set_playhead(time)
         self.lanes.set_playhead(time)
+        self.overview.set_playhead(time)
         self._update_time_label()
         if self.player.playing:
-            self.play_selection()
+            self.player.stop()
+            end = duration
+            start_sel, end_sel = self.wave.selection()
+            if end_sel - start_sel >= 0.01 and start_sel <= time < end_sel:
+                end = end_sel
+            if end - time < 0.01:
+                time = 0.0
+                self._playhead = 0.0
+                self.wave.set_playhead(0.0)
+                self.lanes.set_playhead(0.0)
+                self.overview.set_playhead(0.0)
+                end = duration
+            self.player.play(self.controller.resolve_recording_path(rec),
+                             start=time, end=end, loop=self.loop_check.isChecked())
 
     def _on_view_changed(self, start, end):
         self.lanes.set_view(start, end)
@@ -1175,11 +1254,16 @@ class MarkingTab(QtWidgets.QWidget):
             self._say(str(exc))
             return
         self._focus_on(mark.id)
+        self._repair_selection_after_create(mark.id, lane_id, onset, offset)
         self._after_change("Фрагмент создан")
 
     def _on_mark_changed(self, mark_id, lane_id, onset, offset):
         rec = self._recording()
         if rec is None:
+            return
+        if lane_id == UNRESOLVED:
+            self._say("Неразобранной метке нельзя назначить перенос сюда — сначала выберите класс")
+            self._reload_lanes()
             return
         try:
             self.controller.update_marking(mark_id, merge=False, representative_id=lane_id,
@@ -1213,6 +1297,7 @@ class MarkingTab(QtWidgets.QWidget):
             self._say(str(exc))
             return
         self._focus_on(mark.id)
+        self._repair_selection_after_create(mark.id, lane_id, onset, offset)
         self._after_change("Копия создана")
 
     def _on_mark_selected(self, mark_id):
@@ -1230,22 +1315,44 @@ class MarkingTab(QtWidgets.QWidget):
     def _edit_time(self, field, value):
         if self._loading or not self._selected_mark:
             return
+        mark = self.controller.project.find_marking(self._selected_mark) \
+            if self.controller.is_open else None
+        rec = self._recording()
+        if mark is None or rec is None or mark.recording_id != rec.id:
+            self._reload_selection_row()
+            return
         try:
             self.controller.update_marking(self._selected_mark, merge=False,
                                            **{field: float(value)})
         except Exception as exc:
             self._say(str(exc))
+            self._reload_selection_row()
+            return
         self.changed_callback()
 
     # ---------- создание ----------
 
+    def _repair_selection_after_create(self, mark_id, lane_id, onset, offset):
+        if self.controller.project.find_marking(mark_id) is not None:
+            self._selected_mark = mark_id
+        else:
+            survivor = None
+            for mark in self._marks():
+                if (mark.representative_id == lane_id
+                        and mark.onset <= onset + 1e-6 and mark.offset >= offset - 1e-6):
+                    survivor = mark.id
+                    break
+            self._selected_mark = survivor
+        self.wave.set_focus(self._selected_mark)
+        self.lanes.set_selected(self._selected_mark)
+        self._reload_selection_row()
+
     def _assign_first_source(self, onset, offset):
-        lane = self._first_source()
-        if lane is None:
+        lane = self.lanes.active_lane() or self._first_source()
+        if lane is None or lane == UNRESOLVED:
             self._say("Нет классов")
             return
         self._create_for(lane, None, (onset, offset))
-        self.lanes.set_active(lane)
 
     def _create_fragment(self, onset, offset):
         lane = self.lanes.active_lane() or self._first_source()
@@ -1276,6 +1383,7 @@ class MarkingTab(QtWidgets.QWidget):
             self._say(str(exc))
             return
         self._focus_on(mark.id)
+        self._repair_selection_after_create(mark.id, lane_id, start, end)
         self._after_change("Фрагмент создан")
 
     def _create_with_class_dialog(self, onset, offset):
@@ -1306,17 +1414,24 @@ class MarkingTab(QtWidgets.QWidget):
         mark_id = mark_id or self._selected_mark
         mark = self.controller.project.find_marking(mark_id) if mark_id else None
         rec = self._recording()
-        if mark is None or rec is None:
+        if mark is None or rec is None or mark.recording_id != rec.id:
             return
-        ids = [rep.id for rep in self._representatives()]
-        if not ids:
+        target = mark.representative_id
+        if self.controller.project.find_representative(target) is None:
+            self._say("У метки не выбран класс")
             return
-        if mark.representative_id in ids and len(ids) > 1:
-            target = ids[(ids.index(mark.representative_id) + 1) % len(ids)]
-        else:
-            target = mark.representative_id
+        duration = float(rec.duration_s or (self._audio.duration if self._audio else 0.0))
+        length = mark.offset - mark.onset
+        onset = offset = None
+        if duration <= 0 or mark.offset + length <= duration + 1e-6:
+            onset, offset = mark.offset, mark.offset + length
+        elif mark.onset - length >= -1e-6:
+            onset, offset = max(0.0, mark.onset - length), mark.onset
+        if onset is None:
+            self._say("Недостаточно места для копии в этой записи")
+            return
         try:
-            new_mark = self.controller.add_marking(rec.id, target, mark.onset, mark.offset,
+            new_mark = self.controller.add_marking(rec.id, target, onset, offset,
                                                    merge=False, confidence=mark.confidence,
                                                    source=mark.source, note=mark.note)
         except Exception as exc:
@@ -1324,7 +1439,7 @@ class MarkingTab(QtWidgets.QWidget):
             return
         self.lanes.set_active(target)
         self._focus_on(new_mark.id)
-        self._after_change("Дублирован в том же диапазоне")
+        self._after_change("Дублирован рядом: {:.3f}–{:.3f} с".format(onset, offset))
 
     def copy_marking(self):
         mark = self.controller.project.find_marking(self._selected_mark) \
@@ -1340,7 +1455,7 @@ class MarkingTab(QtWidgets.QWidget):
             self._paste_into(lane)
 
     def _paste_into(self, lane_id):
-        if not self._clipboard:
+        if not self._clipboard or lane_id == UNRESOLVED:
             return
         length = self._clipboard["offset"] - self._clipboard["onset"]
         duration = self._audio.duration if self._audio else 0.0
@@ -1349,9 +1464,17 @@ class MarkingTab(QtWidgets.QWidget):
 
     def delete_marking(self, mark_id=None):
         mark_id = mark_id or self._selected_mark
-        if not mark_id:
+        if not mark_id or not self.controller.is_open:
             return
-        self.controller.delete_markings([mark_id])
+        rec = self._recording()
+        mark = self.controller.project.find_marking(mark_id)
+        if mark is None or rec is None or mark.recording_id != rec.id:
+            self._selected_mark = None
+            self._reload_selection_row()
+            return
+        removed = self.controller.delete_markings([mark_id])
+        if not removed:
+            return
         if self._selected_mark == mark_id:
             self._selected_mark = None
         self._after_change("Фрагмент удалён")
@@ -1369,7 +1492,13 @@ class MarkingTab(QtWidgets.QWidget):
         lane = lane_id or self.lanes.active_lane()
         if rec is None or lane is None or self._audio is None:
             return
+        if lane == UNRESOLVED:
+            self._say("Для неразобранной метки автозаполнение недоступно")
+            return
         rep = self.controller.project.find_representative(lane)
+        if rep is None:
+            self._say("Класс не найден")
+            return
         dialog = QtWidgets.QDialog(self)
         dialog.setWindowTitle("Автозаполнение")
         layout = QtWidgets.QVBoxLayout(dialog)
@@ -1399,7 +1528,11 @@ class MarkingTab(QtWidgets.QWidget):
             if not intervals:
                 self._say("Активность не найдена")
                 return
-            count = self.controller.add_markings_bulk(rec.id, lane, intervals)
+            try:
+                count = self.controller.add_markings_bulk(rec.id, lane, intervals)
+            except Exception as exc:
+                self._say(str(exc))
+                return
             self.lanes.set_active(lane)
             self._after_change("Добавлено интервалов: {}".format(count))
 
@@ -1429,7 +1562,17 @@ class MarkingTab(QtWidgets.QWidget):
         if not pending:
             self._say("Новых меток нет")
             return
-        dialog = MappingDialog(self.controller, pending, self)
+        progress = QtWidgets.QProgressDialog("Подготовка сопоставления меток…", "", 0, 0, self)
+        progress.setWindowTitle("acustic")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setCancelButton(None)
+        progress.setMinimumDuration(0)
+        progress.show()
+        QtWidgets.QApplication.processEvents()
+        try:
+            dialog = MappingDialog(self.controller, pending, self)
+        finally:
+            progress.close()
         accepted = dialog.exec() if hasattr(dialog, "exec") else dialog.exec_()
         if not accepted:
             self._say("Метки остались неразобранными — их видно на серой дорожке")
@@ -1446,16 +1589,22 @@ class MarkingTab(QtWidgets.QWidget):
         self._say("Сопоставлено меток: {}".format(applied))
 
     def add_collection_folder(self):
-        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Папка набора")
+        if not self.controller.is_open:
+            return
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Папка с записями")
         if not folder:
             return
         collection = self.controller.collection_for_folder(Path(folder))
-        self._import_paths([folder])
+        self._import_paths([folder], collection_id=collection.id)
         for row in range(self.collections_list.count()):
             item = self.collections_list.item(row)
             if item.data(Qt.UserRole) == collection.id:
+                self.collections_list.blockSignals(True)
                 self.collections_list.setCurrentRow(row)
+                self.collections_list.blockSignals(False)
                 break
+        self._audio_key = None
+        self.refresh()
 
 
     def _collections_menu(self, point):
@@ -1596,14 +1745,22 @@ class MarkingTab(QtWidgets.QWidget):
     def _nudge(self, delta):
         if _editing_focus() or not self._selected_mark:
             return
+        rec = self._recording()
         mark = self.controller.project.find_marking(self._selected_mark)
-        if mark is None:
+        if mark is None or rec is None or mark.recording_id != rec.id:
+            return
+        duration = float(self._audio.duration) if self._audio is not None else float(rec.duration_s or 0.0)
+        delta = float(delta)
+        if duration > 0:
+            delta = max(-mark.onset, min(duration - mark.offset, delta))
+        if abs(delta) < 1e-9:
             return
         try:
             self.controller.update_marking(mark.id, merge=False, onset=mark.onset + delta,
                                            offset=mark.offset + delta)
         except Exception as exc:
             self._say(str(exc))
+            return
         self.changed_callback()
 
     def shutdown(self):

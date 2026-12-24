@@ -50,7 +50,8 @@ class TestExam(unittest.TestCase):
         train_rooms, test_rooms = set(), set()
         train_sectors, test_sectors = set(), set()
         for scene in result["scenes"]:
-            sectors = {int(s["doa"]["azimuth"] // (360.0 / p.sampling.azimuth_sectors))
+            sectors = {int(s.get("sector", int(s["doa"]["azimuth"] //
+                                                (360.0 / p.sampling.azimuth_sectors))))
                        for s in scene["sources"]}
             if scene["split"] == "test":
                 test_rooms.add(scene["room"]["id"])

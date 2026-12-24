@@ -28,9 +28,25 @@ class VolumeControl(QtWidgets.QWidget):
         self._apply_icon()
 
     def bind(self, player):
-        if player is None or player is self._player:
+        if player is None:
             return
-        self._player = player
+        if player is not self._player:
+            if self._player is not None:
+                for signal, slot in ((self._player.volumeChanged, self._sync_from_player),
+                                     (self._player.mutedChanged, self._sync_from_player)):
+                    try:
+                        signal.disconnect(slot)
+                    except Exception:
+                        pass
+            self._player = player
+            player.volumeChanged.connect(self._sync_from_player)
+            player.mutedChanged.connect(self._sync_from_player)
+        self._sync_from_player()
+
+    def _sync_from_player(self, *_):
+        player = self._player
+        if player is None:
+            return
         self.button.blockSignals(True)
         self.slider.blockSignals(True)
         self.button.setChecked(not player.muted())

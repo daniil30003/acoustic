@@ -60,8 +60,8 @@ class TestRenderIntegrity(unittest.TestCase):
         self.assertIsNotNone(fn)
         assigned = {n.id for n in ast.walk(fn)
                     if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-        self.assertIn("center", assigned)
         self.assertIn("mics", assigned)
+        self.assertIn("num_mics", assigned)
 
     def test_array_setup_present(self):
         from acustic.synth import render
@@ -84,9 +84,11 @@ class TestRenderIntegrity(unittest.TestCase):
 
 
 class TestDialogSource(unittest.TestCase):
-    def test_preset_copy_handles_dict(self):
+    def test_copy_preserves_direction_and_anchor(self):
         text = (ROOT / "acustic" / "ui" / "array_dialog.py").read_text(encoding="utf-8")
-        self.assertIn('spec["positions"] if isinstance(spec, dict)', text)
+        self.assertIn("direction = list(spec.direction or FORWARD)", text)
+        self.assertIn("anchor = list(spec.anchor or [])", text)
+        self.assertIn("yes_no", text)
 
 
 if __name__ == "__main__":

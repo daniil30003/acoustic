@@ -1,5 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Модель данных проекта, версия 2."""
+"""Модель данных проекта, версия 2.
+
+Термины:
+- ClassNode — группа (нужна для выборки);
+- Representative — класс (звуковая метка), может быть без группы;
+- выборка строится только по группам, классы без группы в неё не попадают.
+"""
 
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
@@ -7,7 +13,15 @@ from datetime import datetime
 SCHEMA_VERSION = 2
 
 MARKING_SOURCES = ("manual", "import", "auto")
-MOTION_KINDS = ("static", "linear", "walk")
+MOTION_KINDS = ("static", "linear", "curved")
+MOTION_ALIASES = {"walk": "curved", "стоя": "static", "стоячее": "static",
+                  "прямолинейное": "linear", "криволинейное": "curved"}
+
+
+def normalize_motion(value):
+    key = str(value or "").strip().lower()
+    key = MOTION_ALIASES.get(key, key)
+    return key if key in MOTION_KINDS else "static"
 
 
 def now_iso():
@@ -21,9 +35,9 @@ def new_id(prefix="id"):
 
 @dataclass
 class ClassNode:
+    """Группа классов. Вложенности нет: только плоский список."""
     id: str
     name: str
-    parent: str = ""
     aliases: str = ""
 
     def alias_list(self):
@@ -32,9 +46,10 @@ class ClassNode:
 
 @dataclass
 class Representative:
+    """Класс (звуковая метка). class_id — группа или "" (без группы)."""
     id: str
     name: str
-    class_id: str
+    class_id: str = ""
     weight: float = 1.0
     gain_db: float = 0.0
     license: str = ""
@@ -61,6 +76,7 @@ class Recording:
     license: str = ""
     note: str = ""
     collection_id: str = ""
+    source_path: str = ""
 
 
 @dataclass
@@ -102,13 +118,16 @@ class RoomSpec:
     floor_reflect_max: float = 0.95
     ceiling_reflect_min: float = 0.40
     ceiling_reflect_max: float = 0.70
+    use_t60: bool = False
 
 
 @dataclass
 class Scenario:
+    """Смесь групп. classes — id групп; overlap < 0 — брать общий из выборки."""
     id: str
     classes: list = field(default_factory=list)
     mass: float = 1.0
+    overlap: float = -1.0
 
 
 @dataclass
@@ -150,7 +169,7 @@ class MicArraySpec:
 
 @dataclass
 class SynthSpec:
-    engine: str = "ism_custom"
+    engine: str = "pyroom"
     sample_rate: int = 24000
     ir_duration: float = 1.4
     max_order: int = 2
@@ -160,6 +179,8 @@ class SynthSpec:
     gain_db: float = -3.0
     mic_array_id: str = "tetra4"
     mic_scale: float = 1.0
+    time_step: float = 0.05
+    per_engine: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -181,7 +202,6 @@ class Project:
     synth: SynthSpec = field(default_factory=SynthSpec)
     plan: dict = field(default_factory=dict)
     coverage: dict = field(default_factory=dict)
-    jobs: list = field(default_factory=list)
 
     # ---------- поиск ----------
 
@@ -218,42 +238,19 @@ class Project:
                 return m
         return None
 
-    def children(self, parent):
-        return [c for c in self.classes if (c.parent or "") == (parent or "")]
-
     def leaf_classes(self):
-        parents = {c.parent for c in self.classes if c.parent}
-        return [c for c in self.classes if c.id not in parents]
-
-    def descendants(self, cid):
-        result = [cid]
-        changed = True
-        while changed:
-            changed = False
-            for c in self.classes:
-                if c.parent in result and c.id not in result:
-                    result.append(c.id)
-                    changed = True
-        return result
+        """Совместимость со старым именем: все группы плоские."""
+        return list(self.classes)
 
     def class_path(self, cid):
-        parts = []
         node = self.find_class(cid)
-        guard = 0
-        while node is not None and guard < 32:
-            parts.insert(0, node.name)
-            node = self.find_class(node.parent) if node.parent else None
-            guard += 1
-        return " / ".join(parts)
+        return node.name if node is not None else ""
 
     def representatives_of(self, class_id):
+        """Классы (звуки) группы. Без id — только классы без группы."""
         if not class_id:
             return [r for r in self.representatives if not r.class_id]
-        rep = self.find_representative(class_id)
-        if rep is not None:
-            return [rep]
-        ids = set(self.descendants(class_id))
-        return [r for r in self.representatives if r.class_id in ids]
+        return [r for r in self.representatives if r.class_id == class_id]
 
     def markings_of(self, recording_id):
         items = [m for m in self.markings if m.recording_id == recording_id]
@@ -264,7 +261,7 @@ class Project:
         return [m for m in self.markings if m.representative_id == representative_id]
 
     def representative_ids_with_markings(self):
-        return {m.representative_id for m in self.markings}
+        return {m.representative_id for m in self.markings if m.representative_id}
 
     # ---------- сериализация ----------
 
@@ -277,39 +274,58 @@ class Project:
         data = dict(data or {})
         if "recordings" not in data and "instances" in data:
             data = _migrate_v1(data)
+        data = _migrate_flat_groups(data)
         proj = cls()
         proj.name = data.get("name", proj.name)
         proj.version = int(data.get("version", SCHEMA_VERSION))
         proj.created = data.get("created", proj.created)
         proj.modified = data.get("modified", proj.modified)
-        proj.classes = [ClassNode(**_pick(c, ClassNode)) for c in data.get("classes", [])]
+        proj.classes = [ClassNode(**{k: v for k, v in _pick(c, ClassNode).items()
+                                     if k != "parent"})
+                        for c in data.get("classes", [])]
         proj.collections = [Collection(**_pick(c, Collection)) for c in data.get("collections", [])]
         proj.representatives = [Representative(**_pick(r, Representative))
                                 for r in data.get("representatives", [])]
         proj.recordings = [Recording(**_pick(r, Recording)) for r in data.get("recordings", [])]
         proj.markings = [Marking(**_pick(m, Marking)) for m in data.get("markings", [])]
         proj.aliases = dict(data.get("aliases") or {})
-        proj.room = RoomSpec(**_pick(data.get("room", {}), RoomSpec))
-        proj.scenarios = [Scenario(**_pick(s, Scenario)) for s in data.get("scenarios", [])]
-        _flatten_groups(proj)
+        room_data = dict(data.get("room") or {})
+        legacy_t60 = ("t60_min" in room_data and "reflect_min" not in room_data
+                      and "reflect_max" not in room_data)
+        room_data = _normalize_room_data(room_data, legacy_t60)
+        proj.room = RoomSpec(**_pick(room_data, RoomSpec))
+        proj.room.use_t60 = bool(legacy_t60 or room_data.get("use_t60"))
+        scenario_rows = []
+        for s in data.get("scenarios", []):
+            payload = _pick(s, Scenario)
+            payload["classes"] = [c for c in payload.get("classes", []) if proj.find_class(c)]
+            payload["overlap"] = float(payload.get("overlap", -1.0))
+            scenario_rows.append(Scenario(**payload))
+        proj.scenarios = scenario_rows
         sampling_data = dict(data.get("sampling") or {})
         if "split_test" not in sampling_data:
             sampling_data["split_test"] = max(
                 0.0, 1.0 - float(sampling_data.get("split_train", 0.7))
                 - float(sampling_data.get("split_val", 0.15)))
         proj.sampling = SamplingSpec(**_pick(sampling_data, SamplingSpec))
-        proj.synth = SynthSpec(**_pick(data.get("synth", {}), SynthSpec))
+        proj.synth = SynthSpec(**_pick(data.get("synth", {}) or {}, SynthSpec))
+        if not isinstance(proj.synth.per_engine, dict):
+            proj.synth.per_engine = {}
         proj.mic_arrays = [MicArraySpec(**_pick(a, MicArraySpec))
                            for a in data.get("mic_arrays", [])]
-        proj.plan = data.get("plan") or {}
+        plan = data.get("plan") or {}
+        if isinstance(plan, dict):
+            for scene in plan.get("scenes", []) or []:
+                if isinstance(scene, dict) and isinstance(scene.get("room"), dict):
+                    scene["room"]["motion"] = normalize_motion(scene["room"].get("motion"))
+        proj.plan = plan if isinstance(plan, dict) else {}
         proj.coverage = data.get("coverage") or {}
-        proj.jobs = data.get("jobs") or []
         return proj
 
     def stats(self):
         return {
             "classes": len(self.classes),
-            "leaf_classes": len(self.leaf_classes()),
+            "leaf_classes": len(self.classes),
             "collections": len(self.collections),
             "representatives": len(self.representatives),
             "recordings": len(self.recordings),
@@ -325,32 +341,64 @@ def _pick(data, cls_type):
     return {k: v for k, v in (data or {}).items() if k in allowed}
 
 
-def _flatten_groups(proj):
-    """Группы плоские и живут только в проекте: вложенность сворачивается в корень."""
-    by_id = {c.id: c for c in proj.classes}
+def _normalize_room_data(data, legacy_t60):
+    row = dict(data)
+    motions = [normalize_motion(m) for m in (row.get("motions") or list(MOTION_KINDS))]
+    seen = []
+    for m in motions:
+        if m not in seen:
+            seen.append(m)
+    row["motions"] = seen or list(MOTION_KINDS)
+    return row
+
+
+def _migrate_flat_groups(data):
+    """Миграция старых вложенных групп в плоские + сценарии только по группам."""
+    out = dict(data)
+    raw_classes = [dict(c) for c in (out.get("classes") or [])]
+    by_id = {c.get("id"): c for c in raw_classes if c.get("id")}
     roots = {}
     for cid in by_id:
         cur, seen = cid, set()
         while cur in by_id and cur not in seen:
             seen.add(cur)
-            nxt = by_id[cur].parent
-            if not nxt or nxt not in by_id:
+            parent = by_id[cur].get("parent")
+            if not parent or parent not in by_id:
                 break
-            cur = nxt
+            cur = parent
         roots[cid] = cur
-    for rep in proj.representatives:
-        if rep.class_id in roots:
-            rep.class_id = roots[rep.class_id]
-    for sc in proj.scenarios:
+    for c in raw_classes:
+        c.pop("parent", None)
+    reps = []
+    rep_group = {}
+    for rep in out.get("representatives") or []:
+        row = dict(rep)
+        cid = row.get("class_id") or ""
+        if cid in roots:
+            row["class_id"] = roots[cid]
+        elif cid and cid not in by_id:
+            # неизвестная группа — класс остаётся без группы
+            row["class_id"] = ""
+        rep_group[row.get("id")] = row.get("class_id") or ""
+        reps.append(row)
+    scenarios = []
+    for sc in out.get("scenarios") or []:
+        row = dict(sc)
         seen, merged = set(), []
-        for cid in sc.classes:
-            root_id = roots.get(cid, cid)
-            if root_id not in seen:
-                seen.add(root_id)
-                merged.append(root_id)
-        sc.classes = merged
-    for c in proj.classes:
-        c.parent = ""
+        for cid in row.get("classes") or []:
+            gid = roots.get(cid, cid)
+            if gid not in by_id and cid in rep_group:
+                gid = rep_group[cid]
+            if gid and gid in by_id and gid not in seen:
+                seen.add(gid)
+                merged.append(gid)
+        row["classes"] = merged
+        if merged:
+            scenarios.append(row)
+    out["classes"] = raw_classes
+    out["representatives"] = reps
+    out["scenarios"] = scenarios
+    return out
 
 
 def _migrate_v1(data):
@@ -408,10 +456,11 @@ def demo_project():
         Representative("voice_m", "Мужской голос", "voice"),
         Representative("voice_f", "Женский голос", "voice"),
     ]
-    leaf = [c.id for c in p.leaf_classes()]
-    for cid in leaf:
+    groups = [c.id for c in p.classes]
+    for cid in groups:
         p.scenarios.append(Scenario("s_" + cid, [cid], 1.0))
-    for i in range(len(leaf)):
-        for j in range(i + 1, len(leaf)):
-            p.scenarios.append(Scenario("s_" + leaf[i] + "_" + leaf[j], [leaf[i], leaf[j]], 2.0))
+    for i in range(len(groups)):
+        for j in range(i + 1, len(groups)):
+            p.scenarios.append(Scenario("s_" + groups[i] + "_" + groups[j],
+                                        [groups[i], groups[j]], 2.0, 0.5))
     return p

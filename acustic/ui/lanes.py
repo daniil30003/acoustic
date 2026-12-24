@@ -43,6 +43,7 @@ class LaneStack(QtWidgets.QWidget):
         self._collapsed = set()
         self._marks = {}
         self._view = (0.0, 1.0)
+        self._duration = 1.0
         self._selection = (0.0, 0.0)
         self._playhead = 0.0
         self._selected = None
@@ -50,7 +51,6 @@ class LaneStack(QtWidgets.QWidget):
         self._snap = None
         self._mark_mode = "drag"
         self._drag = None
-        self._hover = None
         self._hover = None
         self._panning = False
         self._pan_x = 0
@@ -95,8 +95,13 @@ class LaneStack(QtWidgets.QWidget):
         self._marks = marks
         self.update()
 
+    def set_duration(self, duration):
+        self._duration = max(0.01, float(duration or 0.0))
+
     def set_view(self, start, end):
         self._view = (float(start), float(end))
+        if start <= 0.0 and end > 0.0:
+            self._duration = max(self._duration, float(end))
         self.update()
 
     def set_selection(self, start, end):
@@ -226,29 +231,44 @@ class LaneStack(QtWidgets.QWidget):
         if best is None:
             return None, None
         mark, x0, x1 = best
-        if abs(x - x0) <= EDGE:
+        edge_zone = min(EDGE, max(2.0, (x1 - x0) / 3.0))
+        if abs(x - x0) <= edge_zone:
             return mark, "left"
-        if abs(x - x1) <= EDGE:
+        if abs(x - x1) <= edge_zone:
             return mark, "right"
         return mark, "move"
+
+    def _clamped_range(self, drag):
+        duration = max(0.01, float(self._duration))
+        if drag["mode"] in ("create", "select"):
+            a, b = sorted((drag["start"], drag["current"]))
+            a = max(0.0, min(duration, a))
+            b = max(0.0, min(duration, b))
+            return a, b, drag["lane"], None
+        delta = drag["current"] - drag["grab"]
+        onset, offset = drag["onset"], drag["offset"]
+        length = offset - onset
+        if drag["mode"] == "move":
+            if drag.get("copy") and drag.get("target") not in (None, drag.get("lane")):
+                # при копировании в другую дорожку позиция может остаться прежней
+                pass
+            new_onset = max(0.0, min(max(0.0, duration - length), onset + delta))
+            a, b = new_onset, min(duration, new_onset + length)
+        elif drag["mode"] == "left":
+            a = max(0.0, min(onset + delta, offset - 0.01))
+            b = offset
+        else:
+            b = max(onset + 0.01, min(duration, offset + delta))
+            a = onset
+        lane = drag.get("target") or drag["lane"]
+        ignore = None if drag.get("copy") else drag["id"]
+        return a, b, lane, ignore
 
     def _drag_range(self):
         drag = self._drag
         if drag is None:
             return None
-        if drag["mode"] in ("create", "select"):
-            a, b = sorted((drag["start"], drag["current"]))
-            return a, b, drag["lane"], None
-        delta = drag["current"] - drag["grab"]
-        if drag["mode"] == "move":
-            a, b = drag["onset"] + delta, drag["offset"] + delta
-        elif drag["mode"] == "left":
-            a, b = min(drag["current"], drag["offset"] - 0.01), drag["offset"]
-        else:
-            a, b = drag["onset"], max(drag["current"], drag["onset"] + 0.01)
-        lane = drag.get("target") or drag["lane"]
-        ignore = None if drag.get("copy") else drag["id"]
-        return max(0.0, a), b, lane, ignore
+        return self._clamped_range(drag)
 
     def _preview(self):
         span = self._drag_range()
@@ -256,13 +276,18 @@ class LaneStack(QtWidgets.QWidget):
             return None
         a, b, lane, ignore = span
         involved = set()
-        for mark in self._marks.get(lane, []):
-            if mark["id"] == ignore:
-                continue
-            if mark["onset"] <= b + MERGE_TOL and mark["offset"] >= a - MERGE_TOL:
-                involved.add(mark["id"])
-                a = min(a, mark["onset"])
-                b = max(b, mark["offset"])
+        changed = True
+        while changed:
+            changed = False
+            for mark in self._marks.get(lane, []):
+                if mark["id"] == ignore or mark["id"] in involved:
+                    continue
+                if mark["onset"] <= b + MERGE_TOL and mark["offset"] >= a - MERGE_TOL:
+                    involved.add(mark["id"])
+                    new_a, new_b = min(a, mark["onset"]), max(b, mark["offset"])
+                    if new_a != a or new_b != b:
+                        changed = True
+                    a, b = new_a, new_b
         return a, b, lane, involved
 
     # ---------- мышь ----------
@@ -295,7 +320,8 @@ class LaneStack(QtWidgets.QWidget):
                         mark_id = mark["id"]
                         self._selected = mark["id"]
                         self.markingSelected.emit(mark["id"])
-            self.contextRequested.emit(lane_id, mark_id, self._time(x))
+            context_time = self._playhead if x < HEADER_W else self._time(x)
+            self.contextRequested.emit(lane_id, mark_id, context_time)
             return
         if event.button() != Qt.LeftButton or lane is None:
             return
@@ -373,30 +399,23 @@ class LaneStack(QtWidgets.QWidget):
         self._drag = None
         self.unsetCursor()
         if drag["mode"] in ("create", "select"):
-            a, b = sorted((drag["start"], drag["current"]))
+            a, b, _lane, _ignore = self._clamped_range(drag)
             if b - a < 0.01:
                 self.seekRequested.emit(a)
             elif drag["mode"] == "select":
                 self.selectionRequested.emit(a, b)
             else:
-                self.markingCreated.emit(drag["lane"], a, b)
+                self.markingCreated.emit(drag["lane"], round(a, 4), round(b, 4))
         else:
-            onset, offset = drag["onset"], drag["offset"]
-            delta = drag["current"] - drag["grab"]
-            if drag["mode"] == "move":
-                onset += delta
-                offset += delta
-            elif drag["mode"] == "left":
-                onset = min(drag["current"], offset - 0.01)
-            else:
-                offset = max(drag["current"], onset + 0.01)
-            onset = max(0.0, onset)
-            lane = drag.get("target") or drag["lane"]
-            if offset - onset >= 0.01:
+            onset, offset, lane, _ignore = self._clamped_range(drag)
+            changed = (abs(onset - drag["onset"]) > 1e-6 or
+                       abs(offset - drag["offset"]) > 1e-6 or
+                       lane != drag.get("lane"))
+            if offset - onset >= 0.01 and changed:
                 if drag.get("copy"):
-                    self.markingCopied.emit(drag["id"], lane, onset, offset)
+                    self.markingCopied.emit(drag["id"], lane, round(onset, 4), round(offset, 4))
                 else:
-                    self.markingChanged.emit(drag["id"], lane, onset, offset)
+                    self.markingChanged.emit(drag["id"], lane, round(onset, 4), round(offset, 4))
         self.update()
 
     def mouseDoubleClickEvent(self, event):
@@ -496,10 +515,6 @@ class LaneStack(QtWidgets.QWidget):
             painter.setPen(QtGui.QColor(C["faint"]))
             painter.drawText(QtCore.QRect(INDENT + 6, y, 16, LANE_H),
                              Qt.AlignVCenter | Qt.AlignLeft, str(index + 1))
-        if index < 9:
-            painter.setPen(QtGui.QColor(C["faint"]))
-            painter.drawText(QtCore.QRect(INDENT + 6, y, 16, LANE_H),
-                             Qt.AlignVCenter | Qt.AlignLeft, str(index + 1))
 
         font = painter.font()
         font.setBold(active)
@@ -520,6 +535,10 @@ class LaneStack(QtWidgets.QWidget):
 
         body = QtCore.QRect(HEADER_W, y, self.width() - HEADER_W, LANE_H)
         painter.fillRect(body, QtGui.QColor(C["lane_even"] if index % 2 == 0 else C["lane_odd"]))
+        # Метки, выделение и предпросмотр рисуем только в теле дорожки,
+        # чтобы при зуме/панораме они не закрашивали заголовок.
+        painter.save()
+        painter.setClipRect(body)
         if is_target and drag.get("lane") != lane["id"]:
             tint = QtGui.QColor(C["accent"])
             tint.setAlpha(26)
@@ -581,6 +600,7 @@ class LaneStack(QtWidgets.QWidget):
                 painter.setPen(QtGui.QColor(C["success"]))
                 painter.drawText(rect, Qt.AlignCenter,
                                  metrics.elidedText(label, Qt.ElideRight, rect.width() - 8))
+        painter.restore()
 
         painter.setPen(QtGui.QColor(C["lane_line"]))
         painter.drawLine(0, y + LANE_H - 1, self.width(), y + LANE_H - 1)
@@ -595,14 +615,15 @@ class LaneStack(QtWidgets.QWidget):
             painter.end()
             return
 
-        lane_index = 0
+        ids = self.lane_ids()
         for index, row in enumerate(self._rows):
             y = index * LANE_H
             if row["kind"] == "group":
                 self._paint_group(painter, row, y)
             else:
-                self._paint_lane(painter, row, y, lane_index)
-                lane_index += 1
+                lane_id = row["lane"]["id"]
+                stable_index = ids.index(lane_id) if lane_id in ids else 0
+                self._paint_lane(painter, row, y, stable_index)
 
         painter.setPen(QtGui.QColor(C["border"]))
         painter.drawLine(HEADER_W, 0, HEADER_W, self.height())

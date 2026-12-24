@@ -1,18 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Корректность ism_custom: дефолт совпадает с эталонным старым трейсером.
+"""Корректность ism_custom: физика прямого пути, порядок ключей, детерминизм.
 
-Эталон — старый OnlineTracer (tracing/online_tracer.py). Проверяем три фикса:
-errstate на стену (numpy>=2), key_order='ab', first_bounce_absorption=False.
+Старый эталонный OnlineTracer удалён из репозитория; здесь проверяются
+инварианты самого движка (1/r, задержка, детерминизм, опциональный множитель).
 """
 import unittest
 import numpy as np
 
 from core.acoustic_simulator import MicrophoneArray
-from core.types import Vector3
 from ism_custom import (build_room, build_table, Tracer, TracingConfig,
-                        adaptive_params)
-from precomputation.precomputer import Precomputer
-from tracing.online_tracer import OnlineTracer
+                        adaptive_params, SPEED_OF_SOUND)
 
 
 class TestIsmCustomCorrectness(unittest.TestCase):
@@ -26,9 +23,6 @@ class TestIsmCustomCorrectness(unittest.TestCase):
         array = MicrophoneArray.tetrahedron(center=center, radius=0.05)
         cls.mic = np.asarray(array.positions[0], dtype=float)
         cls.geom, cls.table, _ = build_table(cls.room, cls.mic, cls.thr, cls.a)
-        cls.raw = Precomputer(cls.room, Vector3(*cls.mic),
-                              energy_threshold=cls.thr).precompute()
-        cls.old = OnlineTracer(cls.room, cls.raw, Vector3(*cls.mic))
         rng = np.random.default_rng(0)
         hi = np.array(cls.dims) - 0.5
         cls.pos = rng.uniform([0.5, 0.5, 0.5], hi, size=(8, 3))
@@ -44,16 +38,33 @@ class TestIsmCustomCorrectness(unittest.TestCase):
         tr = Tracer(self.geom, self.table, self.mic, TracingConfig())
         self.assertEqual(tr.key_order, "ab")
 
-    def test_default_matches_old_tracer(self):
+    def test_default_spherical_spreading_is_enabled(self):
+        self.assertTrue(TracingConfig().spherical_spreading)
         tr = Tracer(self.geom, self.table, self.mic, TracingConfig())
-        for p in self.pos:
-            o = self.old.trace_for_position(Vector3(*p))
-            n = tr.trace_for_position(p)
-            self.assertEqual(len(o), len(n))
-            ot = np.sort([h.time for h in o]); nt = np.sort([h.time for h in n])
-            oe = np.sort([h.energy for h in o]); ne = np.sort([h.energy for h in n])
-            np.testing.assert_allclose(nt, ot, rtol=0.0, atol=1e-12)
-            np.testing.assert_allclose(ne, oe, rtol=1e-12, atol=0.0)
+        p = np.array([0.8, 4.2, 2.2], dtype=float)
+        d = float(np.linalg.norm(p - self.mic))
+        hits = tr.trace_for_position(p)
+        self.assertTrue(hits)
+        self.assertAlmostEqual(hits[0].distance, d, places=9)
+        self.assertAlmostEqual(hits[0].time, d / SPEED_OF_SOUND, places=9)
+        # Прямой путь: амплитуда 1/r, энергия 1/r^2.
+        self.assertAlmostEqual(hits[0].energy, 1.0 / (d * d), places=9)
+
+    def test_spreading_disabled_legacy_direct_level(self):
+        tr = Tracer(self.geom, self.table, self.mic,
+                    TracingConfig(spherical_spreading=False))
+        hits = tr.trace_for_position(self.pos[0])
+        self.assertAlmostEqual(hits[0].energy, 1.0, places=12)
+
+    def test_two_distances_follow_inverse_square_energy(self):
+        tr = Tracer(self.geom, self.table, self.mic, TracingConfig())
+        p1 = np.array([1.1, 2.5, 1.5])
+        p2 = np.array([3.1, 2.5, 1.5])
+        e1 = tr.trace_for_position(p1)[0].energy
+        e2 = tr.trace_for_position(p2)[0].energy
+        d1 = float(np.linalg.norm(p1 - self.mic))
+        d2 = float(np.linalg.norm(p2 - self.mic))
+        self.assertAlmostEqual(e1 / e2, (d2 / d1) ** 2, places=6)
 
     def test_first_bounce_opt_in_multiplies_once(self):
         base = Tracer(self.geom, self.table, self.mic, TracingConfig())

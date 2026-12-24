@@ -39,13 +39,8 @@ def precompute_numpy(room, mic_position, energy_threshold=0.01):
                 upd = valid & (t < best_t)
                 best_t[upd] = t[upd]; best_w[upd] = w
         hp = O + best_t[:, None] * D
-        eps = 0.01
-        for ax in range(3):
-            x = hp[:, ax]
-            near0 = np.abs(x) < eps
-            nearL = np.abs(x - dims[ax]) < eps
-            x[near0] = eps
-            x[nearL & ~near0] = dims[ax] - eps
+        # Точку не сдвигаем: как и скалярный Precomputer, используем точное
+        # пересечение (self-hit отсекается условием t >= 0.01).
         return best_w, best_t, hp
 
     def patch_id(hp, w):

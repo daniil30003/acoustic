@@ -4,14 +4,13 @@
 import math
 from pathlib import Path
 
-from ..qt import QtWidgets, QtGui, Qt, QtCore, QAction
+from ..qt import QtWidgets, QtGui, Qt, QtCore, QAction, exec_dialog
 from ..io.csvio import CsvError
-from ..io import sidecar
+from ..io import sidecar, exporter
 from ..audio.player import AudioPlayer
 from .. import app_settings
 from . import theme
 from .dialogs import ReportDialog
-from .ask import yes_no
 from .tree import TreeTab
 from .marking import MarkingTab
 from .sampling import SamplingTab
@@ -19,6 +18,7 @@ from .synth import SynthesisTab
 from .export import ExportTab
 
 CSV_KINDS = ["taxonomy", "representatives", "recordings", "markings"]
+TAB_CLASSES, TAB_MARKING, TAB_SAMPLING, TAB_SYNTH, TAB_EXPORT, TAB_SUMMARY = range(6)
 
 
 def _theme_icon(dark):
@@ -48,12 +48,50 @@ def _theme_icon(dark):
     return QtGui.QIcon(pixmap)
 
 
+class StartupDialog(QtWidgets.QDialog):
+    """Обязательный выбор проекта при старте: без проекта работать нельзя."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.choice = None
+        self.setWindowTitle("acustic — выбор проекта")
+        self.setMinimumWidth(420)
+        layout = QtWidgets.QVBoxLayout(self)
+        title = QtWidgets.QLabel("Чтобы начать работу, откройте проект")
+        title.setProperty("role", "title")
+        layout.addWidget(title)
+        hint = QtWidgets.QLabel(
+            "Работа без открытого проекта недоступна. Для быстрой демонстрации "
+            "используйте встроенный пример «Образцы».")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        layout.addSpacing(8)
+        self.btn_demo = QtWidgets.QPushButton("Демо-пример (Образцы)")
+        self.btn_open = QtWidgets.QPushButton("Открыть проект…")
+        self.btn_new = QtWidgets.QPushButton("Создать проект…")
+        self.btn_exit = QtWidgets.QPushButton("Выход")
+        for button in (self.btn_demo, self.btn_open, self.btn_new, self.btn_exit):
+            button.setMinimumHeight(32)
+            layout.addWidget(button)
+        self.btn_demo.clicked.connect(lambda: self._pick("demo"))
+        self.btn_open.clicked.connect(lambda: self._pick("open"))
+        self.btn_new.clicked.connect(lambda: self._pick("new"))
+        self.btn_exit.clicked.connect(self.reject)
+        self.btn_demo.setDefault(True)
+
+    def _pick(self, choice):
+        self.choice = choice
+        self.accept()
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, controller, settings=None):
         super().__init__()
         self.controller = controller
         self.settings = dict(app_settings.DEFAULTS if settings is None else settings)
         self.setWindowTitle("acustic")
+        self._closing = False
+        self._busy_lock = False
         self.player = AudioPlayer(self)
         self.player.set_volume(float(self.settings.get("volume", 0.8)))
         self.player.set_muted(bool(self.settings.get("muted", False)))
@@ -97,6 +135,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.act_open = QAction("Открыть проект…", self)
         self.act_open.setShortcut(QtGui.QKeySequence.Open)
         self.act_open.triggered.connect(self.on_open)
+        self.act_demo = QAction("Демо-пример (Образцы)…", self)
+        self.act_demo.triggered.connect(self.open_demo)
         self.act_save = QAction("Сохранить", self)
         self.act_save.setShortcut(QtGui.QKeySequence.Save)
         self.act_save.triggered.connect(self.on_save)
@@ -147,6 +187,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_menu(self):
         menu = self.menuBar()
         self.menu_project = menu.addMenu("Проект")
+        self.menu_project.addAction(self.act_demo)
         self.menu_project.addAction(self.act_new)
         self.menu_project.addAction(self.act_open)
         self.menu_recent = self.menu_project.addMenu("Недавние проекты")
@@ -226,23 +267,27 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.restoreState(QtCore.QByteArray.fromBase64(state.encode("ascii")))
             except Exception:
                 pass
-        index = int(self.settings.get("last_tab", 1))
+        try:
+            index = int(self.settings.get("last_tab", TAB_SUMMARY))
+        except (TypeError, ValueError):
+            index = TAB_SUMMARY
         if 0 <= index < self.tabs.count():
             self.tabs.setCurrentIndex(index)
 
     def _open_last_project(self):
         folder = self.settings.get("last_project") or ""
-        if not folder or not Path(folder).is_dir():
-            return
+        if not folder or not Path(folder).is_dir() or not (Path(folder) / "project.json").is_file():
+            return False
         try:
             self.controller.open(folder)
             sidecar.load_missing(self.controller)
         except Exception as exc:
             self.statusBar().showMessage("Не удалось открыть прошлый проект: {}".format(exc), 10000)
             self.settings["last_project"] = ""
-            return
+            return False
         self._refresh()
-        self.statusBar().showMessage("Открыт прошлый проект: " + Path(folder).name, 6000)
+        self.statusBar().showMessage("Открыт проект: " + Path(folder).name, 6000)
+        return True
 
     def _rebuild_recent(self):
         self.menu_recent.clear()
@@ -257,6 +302,24 @@ class MainWindow(QtWidgets.QMainWindow):
             action = self.menu_recent.addAction(name)
             action.setEnabled(Path(path).is_dir())
             action.triggered.connect(lambda checked=False, p=path: self.open_folder(p))
+
+    # ---------- старт: без проекта работать нельзя ----------
+
+    def startup_choose_project(self):
+        while not self.controller.is_open:
+            dialog = StartupDialog(self)
+            if exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
+                return False
+            choice = dialog.choice
+            if choice == "demo":
+                self.open_demo()
+            elif choice == "open":
+                self.on_open()
+            elif choice == "new":
+                self.on_new()
+            else:
+                return False
+        return True
 
     # ---------- настройки ----------
 
@@ -273,6 +336,8 @@ class MainWindow(QtWidgets.QMainWindow):
         data["theme"] = theme.name()
         if self.controller.is_open:
             data["last_project"] = str(self.controller.folder)
+        else:
+            data["last_project"] = ""
         return data
 
     def save_settings(self):
@@ -286,14 +351,97 @@ class MainWindow(QtWidgets.QMainWindow):
                 return value
         return str(Path.home())
 
+    # ---------- фоновые задачи ----------
+
+    def _active_workers(self):
+        workers = []
+        for owner in (self.synth_tab, self.export_tab):
+            worker = getattr(owner, "worker", None)
+            if worker is not None and worker.isRunning():
+                workers.append(worker)
+        test_worker = getattr(self.synth_tab, "test_worker", None)
+        if test_worker is not None and test_worker.isRunning():
+            workers.append(test_worker)
+        return workers
+
+    def _cancel_workers(self):
+        try:
+            self.synth_tab.cancel()
+        except Exception:
+            pass
+        try:
+            self.export_tab.cancel()
+        except Exception:
+            pass
+
+    def _wait_workers(self, timeout_ms=8000):
+        """Отменяет задачи и ждёт их завершения; True — все остановлены."""
+        self._cancel_workers()
+        timer = QtCore.QElapsedTimer()
+        timer.start()
+        while self._active_workers() and timer.elapsed() < timeout_ms:
+            QtWidgets.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
+            for worker in self._active_workers():
+                try:
+                    worker.wait(50)
+                except Exception:
+                    pass
+        return not self._active_workers()
+
+    def _guard_workers(self, action_text):
+        if not self._active_workers():
+            return True
+        answer = QtWidgets.QMessageBox.question(
+            self, "Идёт фоновая задача",
+            "Сейчас выполняется рендер/экспорт/проверка движков.\n"
+            "Остановить её и {}?".format(action_text),
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+        if answer != QtWidgets.QMessageBox.Yes:
+            return False
+        if not self._wait_workers(10000):
+            QtWidgets.QMessageBox.warning(
+                self, "Не удалось остановить",
+                "Фоновая задача всё ещё завершается. Повторите через несколько секунд.")
+            return False
+        return True
+
+    def _busy_dialog(self, text):
+        dialog = QtWidgets.QProgressDialog(text, "", 0, 0, self)
+        dialog.setWindowTitle("acustic")
+        dialog.setWindowModality(Qt.WindowModal)
+        dialog.setCancelButton(None)
+        dialog.setMinimumDuration(0)
+        dialog.setMinimumWidth(420)
+        dialog.show()
+        QtWidgets.QApplication.processEvents()
+        return dialog
+
     # ---------- состояние ----------
 
     def _refresh(self):
         opened = self.controller.is_open
-        for act in [self.act_save, self.act_close, self.act_export] + list(self.csv_actions.values()):
-            act.setEnabled(opened)
-        self.act_undo.setEnabled(self.controller.can_undo)
-        self.act_redo.setEnabled(self.controller.can_redo)
+        has_plan = bool(opened and (self.controller.project.plan or {}).get("scenes"))
+        if self._busy_lock:
+            for act in ([self.act_new, self.act_open, self.act_demo, self.act_close,
+                         self.act_save, self.act_export, self.act_undo, self.act_redo]
+                        + list(self.csv_actions.values())):
+                act.setEnabled(False)
+        else:
+            for act in [self.act_save, self.act_close] + list(self.csv_actions.values()):
+                act.setEnabled(opened)
+            self.act_export.setEnabled(opened and has_plan)
+            self.act_undo.setEnabled(opened and self.controller.can_undo)
+            self.act_redo.setEnabled(opened and self.controller.can_redo)
+            for index in range(self.tabs.count()):
+                self.tabs.setTabEnabled(index, opened)
+            self.tabs.setTabEnabled(TAB_SYNTH, opened and has_plan)
+            self.tabs.setTabEnabled(TAB_EXPORT, opened and has_plan)
+            self.tabs.setTabToolTip(TAB_SYNTH, "" if (opened and has_plan) else
+                                    "Сначала соберите план во вкладке «Выборка»")
+            self.tabs.setTabToolTip(TAB_EXPORT, "" if (opened and has_plan) else
+                                    "Сначала соберите план во вкладке «Выборка»")
+            if not has_plan and self.tabs.currentIndex() in (TAB_SYNTH, TAB_EXPORT):
+                self.tabs.setCurrentIndex(TAB_SAMPLING)
         self.act_undo.setToolTip(self.controller.undo_label() or "Отменить")
         self.act_redo.setToolTip(self.controller.redo_label() or "Повторить")
         self.setWindowTitle(self.controller.title())
@@ -302,23 +450,17 @@ class MainWindow(QtWidgets.QMainWindow):
         if not opened:
             lines.append("Проект не открыт.")
             lines.append("")
-            lines.append("Создайте проект: меню Проект → Создать проект…")
-            lines.append("или откройте существующий: Проект → Открыть проект…")
-            lines.append("")
-            lines.append("Последний проект открывается автоматически при запуске.")
-            lines.append("Настройки приложения: " + str(app_settings.settings_path()))
+            lines.append("Работа без проекта недоступна.")
         else:
             s = self.controller.stats()
             plan = self.controller.project.plan or {}
-            renders = Path(self.controller.folder) / "exports" / "renders"
-            done = len([p for p in renders.glob("*.wav")
-                        if not p.name.endswith("_mic1.wav")]) if renders.is_dir() else 0
+            done = exporter.rendered_scene_count(self.controller)
             lines.append("Проект      : " + self.controller.project.name)
             lines.append("Папка       : " + str(self.controller.folder))
             lines.append("")
             lines.append("Групп            : {}".format(s["classes"]))
+            lines.append("Классов          : {}".format(s["representatives"]))
             lines.append("Наборов          : {}".format(s.get("collections", 0)))
-            lines.append("Классов (меток)  : {}".format(s["representatives"]))
             lines.append("Записей          : {}".format(s["recordings"]))
             lines.append("Отметок разметки : {}".format(s["markings"]))
             lines.append("Меток без класса : {}".format(s.get("unresolved", 0)))
@@ -335,60 +477,102 @@ class MainWindow(QtWidgets.QMainWindow):
             except Exception as exc:
                 self.statusBar().showMessage(
                     "Ошибка обновления {}: {}".format(type(tab).__name__, exc), 8000)
-        try:
-            sidecar.sync_all(self.controller)
-        except Exception:
-            pass
+        if opened:
+            try:
+                sidecar.sync_all(self.controller)
+            except Exception as exc:
+                self.statusBar().showMessage("Не удалось сохранить рабочую разметку: {}".format(exc), 6000)
+
+    def set_busy_lock(self, locked):
+        """Блокирует смену проекта, вкладок и правки, пока идёт рендер/экспорт."""
+        self._busy_lock = bool(locked)
+        if not self._busy_lock:
+            self._refresh()
+            return
+        for act in ([self.act_new, self.act_open, self.act_demo, self.act_close,
+                     self.act_save, self.act_export, self.act_undo, self.act_redo]
+                    + list(self.csv_actions.values())):
+            act.setEnabled(False)
+        current = self.tabs.currentIndex()
+        for index in range(self.tabs.count()):
+            self.tabs.setTabEnabled(index, index == current)
 
     def _on_tab_changed(self, *_):
         if self.tabs.currentWidget() is not self.marking_tab:
             self.player.stop()
 
-
-
     # ---------- проекты ----------
 
     def open_folder(self, folder):
+        if not self._guard_workers("открыть другой проект"):
+            return False
+        self.player.stop()
         try:
             self.controller.open(folder)
             sidecar.load_missing(self.controller)
         except Exception as exc:
             QtWidgets.QMessageBox.critical(self, "Ошибка", str(exc))
-            return
+            return False
         app_settings.push_recent(self.settings, folder)
         self.save_settings()
         self._refresh()
         self.statusBar().showMessage("Проект открыт: " + Path(folder).name, 6000)
+        return True
+
+    def open_demo(self):
+        if not self._guard_workers("открыть демо-пример"):
+            return False
+        self.player.stop()
+        from .. import demo
+        dialog = self._busy_dialog("Подготовка демо-примера «Образцы»…")
+        try:
+            demo.create_demo_project(self.controller)
+            app_settings.push_recent(self.settings, self.controller.folder)
+            self.save_settings()
+            self._refresh()
+            self.statusBar().showMessage(
+                "Открыт демо-пример: {}".format(self.controller.project.name), 6000)
+            return True
+        except Exception as exc:
+            QtWidgets.QMessageBox.critical(self, "Ошибка демо-примера", str(exc))
+            return False
+        finally:
+            dialog.close()
 
     def on_new(self):
+        if not self._guard_workers("создать новый проект"):
+            return False
         folder = QtWidgets.QFileDialog.getExistingDirectory(
             self, "Папка для нового проекта", self._start_dir())
         if not folder:
-            return
+            return False
         name, ok = QtWidgets.QInputDialog.getText(self, "Название проекта", "Название:",
                                                   text=Path(folder).name)
         if not ok:
-            return
-        demo = yes_no(self, "Наполнение",
-                      "Добавить демонстрационные группы и классы?", default_yes=True)
+            return False
+        self.player.stop()
         try:
-            self.controller.create(folder, name=name, demo=demo)
+            self.controller.create(folder, name=name, demo=False)
         except Exception as exc:
             QtWidgets.QMessageBox.critical(self, "Ошибка", str(exc))
-            return
+            return False
         app_settings.push_recent(self.settings, folder)
         self.save_settings()
         self._refresh()
+        self.statusBar().showMessage("Создан проект: " + (name or Path(folder).name), 5000)
+        return True
 
     def on_open(self):
         folder = QtWidgets.QFileDialog.getExistingDirectory(
             self, "Папка проекта", self._start_dir())
         if folder:
-            self.open_folder(folder)
+            return self.open_folder(folder)
+        return False
 
     def on_save(self):
         try:
             self.controller.save()
+            sidecar.sync_all(self.controller)
         except Exception as exc:
             QtWidgets.QMessageBox.critical(self, "Ошибка сохранения", str(exc))
             return
@@ -397,11 +581,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.statusBar().showMessage("Сохранено", 4000)
 
     def on_close_project(self):
+        if not self._guard_workers("закрыть проект"):
+            return
         self.player.stop()
+        try:
+            sidecar.sync_all(self.controller)
+        except Exception:
+            pass
         self.controller.close()
         self.settings["last_project"] = ""
         self.save_settings()
         self._refresh()
+        if not self.startup_choose_project():
+            self.close()
 
     def on_undo(self):
         if self.controller.undo():
@@ -414,23 +606,43 @@ class MainWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage("Повторено", 3000)
 
     def on_import(self, kind):
+        if not self.controller.is_open:
+            return
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self, "Выберите {}.csv".format(kind), self._start_dir(), "CSV (*.csv);;Все файлы (*)")
         if not path:
             return
+        dialog = self._busy_dialog("Чтение и проверка {}…".format(Path(path).name))
         try:
             report = self.controller.check_csv(kind, path)
         except CsvError as exc:
+            dialog.close()
             QtWidgets.QMessageBox.critical(self, "Ошибка чтения", str(exc))
             return
         except Exception as exc:
+            dialog.close()
             QtWidgets.QMessageBox.critical(self, "Ошибка", str(exc))
             return
+        dialog.close()
         if ReportDialog.show_report("Проверка {}.csv".format(kind), report, self, allow_apply=True):
-            self.controller.apply_csv(kind, report)
+            dialog = self._busy_dialog("Применение {}…".format(Path(path).name))
+            try:
+                self.controller.apply_csv(kind, report)
+            except Exception as exc:
+                dialog.close()
+                QtWidgets.QMessageBox.critical(self, "Ошибка импорта", str(exc))
+                return
+            finally:
+                dialog.close()
             self._refresh()
 
     def on_export(self):
+        if not self.controller.is_open:
+            return
+        if not (self.controller.project.plan or {}).get("scenes"):
+            QtWidgets.QMessageBox.information(
+                self, "План не собран", "Сначала соберите план во вкладке «Выборка».")
+            return
         self.tabs.setCurrentWidget(self.export_tab)
 
     def on_env(self):
@@ -443,7 +655,9 @@ class MainWindow(QtWidgets.QMainWindow):
             sys.version.split()[0], platform.platform(), BACKEND, theme.name(),
             "да" if HAVE_PYQTGRAPH else "нет",
             self.player.backend_name if self.player.available else "нет",
-            "\n".join("  " + e.describe() for e in registry.engines()))
+            "\n".join("  " + e.describe() +
+                      ("" if e.available() else " — " + (e.reason or "недоступен"))
+                      for e in registry.engines()))
         QtWidgets.QMessageBox.information(self, "Окружение", text)
 
     def on_settings_path(self):
@@ -455,18 +669,41 @@ class MainWindow(QtWidgets.QMainWindow):
     def on_about(self):
         QtWidgets.QMessageBox.about(
             self, "О программе",
-            "acustic\n\nКласс → представитель → разметка на записи → выборка → синтез → экспорт.")
+            "acustic\n\nГруппы → классы → разметка на записи → выборка по группам → синтез → экспорт.")
 
     def closeEvent(self, event):
+        if self._closing:
+            event.accept()
+            return
+        self._closing = True
         try:
-            if self.synth_tab.worker is not None and self.synth_tab.worker.isRunning():
-                self.synth_tab.worker.request_cancel()
-                self.synth_tab.worker.wait(3000)
-            if self.export_tab.worker is not None and self.export_tab.worker.isRunning():
-                self.export_tab.worker.wait(3000)
-            self.marking_tab.shutdown()
-            self.controller.close()
-        except Exception:
-            pass
-        self.save_settings()
-        super().closeEvent(event)
+            if self._active_workers():
+                if not self._wait_workers(10000):
+                    self._closing = False
+                    QtWidgets.QMessageBox.warning(
+                        self, "Идёт остановка",
+                        "Фоновая задача ещё завершается. Закрытие отложено — "
+                        "попробуйте ещё раз через несколько секунд.")
+                    event.ignore()
+                    return
+            self.player.stop()
+            try:
+                self.marking_tab.shutdown()
+            except Exception:
+                pass
+            if self.controller.is_open:
+                try:
+                    sidecar.sync_all(self.controller)
+                except Exception:
+                    pass
+                if (self.controller.project.plan or {}).get("scenes"):
+                    try:
+                        from ..synth.render import rebuild_index
+                        rebuild_index(self.controller, 0.05, self.synth_tab._array_spec())
+                    except Exception:
+                        pass
+                self.controller.close()
+            self.save_settings()
+        finally:
+            self._closing = False
+        event.accept()

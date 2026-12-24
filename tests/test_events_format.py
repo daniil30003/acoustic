@@ -44,9 +44,7 @@ class TestEvents(unittest.TestCase):
         rows = self.rows()
         self.assertEqual(list(rows[0].keys()), render.EVENT_COLUMNS)
         self.assertNotIn("time_step", rows[0])
-        self.assertEqual(rows[0]["t"], "0.000")
-        first = [r for r in rows if r["representative"] == "0"]
-        self.assertEqual(first[1]["t"], "0.050")
+        self.assertIn("snr_db", rows[0])
 
     def test_representative_indices(self):
         render.write_events_csv(self.path, scene(), 0.05, 16000, NAMES)
@@ -56,13 +54,20 @@ class TestEvents(unittest.TestCase):
 
     def test_row_count(self):
         render.write_events_csv(self.path, scene(1.0), 0.05, 16000, NAMES)
-        self.assertEqual(len(self.rows()), 20 * 2)
+        # только звучащие источники: 10 кадров источника 0 + 10 кадров источника 1
+        self.assertEqual(len(self.rows()), 20)
 
-    def test_active_flag(self):
+    def test_no_active_column_only_sounding_rows(self):
         render.write_events_csv(self.path, scene(), 0.05, 16000, NAMES)
-        first = [r for r in self.rows() if r["representative"] == "0"]
-        self.assertEqual(first[0]["active"], "1")
-        self.assertEqual(first[-1]["active"], "0")
+        rows = self.rows()
+        self.assertNotIn("active", rows[0])
+        self.assertEqual({r["representative"] for r in rows}, {"0", "1"})
+        first = [r for r in rows if r["representative"] == "0"]
+        second = [r for r in rows if r["representative"] == "1"]
+        self.assertTrue(all(float(r["t"]) < 0.5 for r in first))
+        self.assertTrue(all(float(r["t"]) >= 0.5 for r in second))
+        self.assertEqual(rows[0]["t"], "0.000")
+        self.assertEqual(first[1]["t"], "0.050")
 
     def test_static_constant_doa(self):
         render.write_events_csv(self.path, scene(), 0.05, 16000, NAMES)

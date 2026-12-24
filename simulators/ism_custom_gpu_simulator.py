@@ -1,10 +1,16 @@
 # -*- coding: utf-8 -*-
 """Адаптер ism_custom_gpu: тот же алгоритм на cupy. Нет cupy/CUDA — движок недоступен."""
 
-import cupy as cp
+import numpy as np
 
-if cp.cuda.runtime.getDeviceCount() < 1:
-    raise RuntimeError("CUDA-устройство не найдено")
+IMPORT_ERROR = ""
+try:
+    import cupy as cp
+    if cp.cuda.runtime.getDeviceCount() < 1:
+        raise RuntimeError("CUDA-устройство не найдено")
+except Exception as exc:  # pragma: no cover - зависит от окружения
+    cp = None
+    IMPORT_ERROR = "{}: {}".format(type(exc).__name__, exc)
 
 ENGINE_ID = "ism_custom_gpu"
 ENGINE_TITLE = "ism_custom: предподсчёт + онлайн (GPU, cupy)"
@@ -34,6 +40,8 @@ def _kwargs(params):
 
 
 def create(room_config, mic_array, params=None):
+    if cp is None:
+        raise RuntimeError("ism_custom_gpu недоступен: " + IMPORT_ERROR)
     from ism_custom.config import TracingConfig
     from ism_custom.simulator import ISMSimulator
     kwargs = _kwargs(params)

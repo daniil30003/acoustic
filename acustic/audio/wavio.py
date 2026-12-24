@@ -63,7 +63,17 @@ def read_wav(path):
 
     if rate <= 0:
         raise WavReadError("Нулевая частота дискретизации")
-    data = _pcm_to_float(raw, width)
+    if width <= 0 or channels <= 0:
+        raise WavReadError("Некорректный формат WAV")
+    frame_size = int(width) * int(channels)
+    usable_bytes = (len(raw) // frame_size) * frame_size
+    raw = raw[:usable_bytes]
+    try:
+        data = _pcm_to_float(raw, width)
+    except WavReadError:
+        raise
+    except Exception as exc:
+        raise WavReadError("Не удалось преобразовать данные WAV: {}".format(exc)) from exc
     if channels > 1:
         usable = (data.size // channels) * channels
         data = data[:usable].reshape(-1, channels).mean(axis=1)

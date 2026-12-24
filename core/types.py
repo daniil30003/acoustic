@@ -18,9 +18,11 @@ class HitRecord:
 
 class Vector3:
     def __init__(self, x: float = 0, y: float = 0, z: float = 0):
-        self.x = x
-        self.y = y
-        self.z = z
+        # всегда float64: иначе np.float32 из микрофонного массива уводит
+        # скалярный предподсчёт в float32 и расходится с векторизованным
+        self.x = float(x)
+        self.y = float(y)
+        self.z = float(z)
 
     def __sub__(self, other: 'Vector3') -> 'Vector3':
         return Vector3(self.x - other.x, self.y - other.y, self.z - other.z)

@@ -47,11 +47,13 @@ class TestValidate(unittest.TestCase):
         r = validate.validate_representatives(t)
         self.assertFalse(r.ok)
 
-    def test_taxonomy_parent_cycle(self):
+    def test_taxonomy_parent_ignored(self):
         t = table(["class_id", "name", "parent_id"],
                   [{"class_id": "a", "name": "A", "parent_id": "a"}])
         r = validate.validate_taxonomy(t)
-        self.assertFalse(r.ok)
+        self.assertTrue(r.ok)
+        self.assertTrue(r.warnings)
+        self.assertIn("parent_id", r.warnings[0])
 
 
 if __name__ == "__main__":
